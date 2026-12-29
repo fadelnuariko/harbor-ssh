@@ -20,7 +20,8 @@ jobs:
       - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.arch }}-unknown-linux-musl
       - run: cargo build --locked --release -p sync-server --target ${{ matrix.arch }}-unknown-linux-musl
       - run: cp target/${{ matrix.arch }}-unknown-linux-musl/release/sync-server sync-server-${{ matrix.arch }}
-      - run: file sync-server-${{ matrix.arch }} && ! ldd sync-server-${{ matrix.arch }}
+      # ldd exits 0 for a static-pie binary, so the check reads the ELF description instead.
+      - run: file sync-server-${{ matrix.arch }} | tee /dev/stderr | grep -Eq 'statically linked|static-pie linked'
       - run: python3 sync-server/tests/accounts.py sync-server-${{ matrix.arch }}
       - uses: actions/upload-artifact@v7
         with:
