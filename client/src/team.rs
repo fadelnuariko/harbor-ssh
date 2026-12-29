@@ -5,6 +5,7 @@ use crate::{
     vault::Vault,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 pub fn identity(vault: &Vault) -> Result<Identity, String> {
     Identity::load(&vault.identity(Identity::generate)?)
@@ -55,8 +56,22 @@ pub struct Targets {
     pub base: i64,
     pub accounts: Vec<Target>,
 }
+// Hosts this account shares, with the number of receiving accounts. Only decorates the list, so a failure is not an error.
+pub fn outgoing(session: &Session) -> HashMap<String, usize> {
+    session
+        .access()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| s.sender.id == session.profile.id)
+        .map(|s| (s.id, s.accounts.len()))
+        .collect()
+}
 pub fn targets(session: &Session, id: &str) -> Result<Targets, String> {
-    let current = session.access()?.into_iter().find(|s| s.id == id);
+    // Owners and admins are also sent the shares of other accounts; only this account's own count here.
+    let current = session
+        .access()?
+        .into_iter()
+        .find(|s| s.id == id && s.sender.id == session.profile.id);
     let accounts = session
         .directory()?
         .into_iter()
@@ -180,7 +195,13 @@ mod tests {
         };
 
         assert!(owner.publish(&admin.public(), false).unwrap());
-        assert!(targets(&member, &id).is_err());
+        // Every account may look up the others to share with them.
+        let seen = targets(&member, &id).unwrap();
+        assert_eq!((seen.base, seen.accounts.len()), (0, 1));
+        assert_eq!(
+            seen.accounts[0].key.as_deref(),
+            Some(admin.public().as_str())
+        );
         let before = targets(&owner, &id).unwrap();
         assert_eq!(before.base, 0);
         assert_eq!(before.accounts.len(), 1);
@@ -194,9 +215,11 @@ mod tests {
             ready.accounts[0].key.as_deref(),
             Some(device.public().as_str())
         );
-        assert!(publish(&device, &member, &item(), 0, &picks(&ready)).is_err());
+        assert!(outgoing(&owner).is_empty());
         publish(&admin, &owner, &item(), 0, &picks(&ready)).unwrap();
         assert!(publish(&admin, &owner, &item(), 0, &picks(&ready)).is_err());
+        assert_eq!(outgoing(&owner).get(&id), Some(&1));
+        assert!(outgoing(&member).is_empty());
 
         let (got, failed) = inbox(&device, &member).unwrap();
         assert_eq!((got.len(), failed), (1, 0));
@@ -237,5 +260,49 @@ mod tests {
         publish(&admin, &owner, &item(), 1, &[]).unwrap();
         assert_eq!(inbox(&renewed, &member).unwrap().0.len(), 0);
         assert_eq!(targets(&owner, &id).unwrap().base, 0);
+
+        // A member shares its own host with the owner; nobody else can replace that share.
+        let own = theirs
+            .save(
+                Host {
+                    id: String::new(),
+                    label: "Member box".into(),
+                    host: "member.example".into(),
+                    username: "dev".into(),
+                    kind: "password".into(),
+                    tags: String::new(),
+                    port: 22,
+                },
+                "member-secret".into(),
+                String::new(),
+            )
+            .unwrap();
+        let (entry, secret, passphrase) = theirs.get(&own).unwrap();
+        let offer = Item {
+            entry,
+            secret,
+            passphrase,
+        };
+        let to_owner = targets(&member, &own).unwrap();
+        assert_eq!((to_owner.base, to_owner.accounts.len()), (0, 1));
+        publish(&renewed, &member, &offer, 0, &picks(&to_owner)).unwrap();
+        let (got, failed) = inbox(&admin, &owner).unwrap();
+        assert_eq!((got.len(), failed), (1, 0));
+        assert_eq!(got[0].item.secret, "member-secret");
+        assert_eq!(got[0].sender, member.profile.name);
+        assert_eq!(outgoing(&member).get(&own), Some(&1));
+        assert!(outgoing(&owner).is_empty());
+        let intruder = targets(&owner, &own).unwrap();
+        assert_eq!(intruder.base, 0);
+        for base in [0, 1] {
+            assert!(publish(&admin, &owner, &offer, base, &picks(&intruder)).is_err());
+        }
+        assert_eq!(
+            inbox(&admin, &owner).unwrap().0[0].item.secret,
+            "member-secret"
+        );
+        publish(&renewed, &member, &offer, 1, &[]).unwrap();
+        assert_eq!(inbox(&admin, &owner).unwrap().0.len(), 0);
+        assert!(outgoing(&member).is_empty());
     }
 }

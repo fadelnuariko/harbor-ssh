@@ -5,7 +5,7 @@ use aes_gcm::{
 use argon2::Argon2;
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 use zeroize::Zeroizing;
 
 pub struct Vault {
@@ -19,6 +19,9 @@ struct State {
     pins: Vec<Pin>,
     #[serde(default)]
     identity: Secret,
+    // The user's own grouping, keyed by host ID. It also covers servers shared by others and is never sent anywhere.
+    #[serde(default)]
+    categories: BTreeMap<String, String>,
 }
 #[derive(Default, Serialize, Deserialize, zeroize::ZeroizeOnDrop)]
 #[serde(transparent)]
@@ -70,6 +73,14 @@ struct Record {
     entry: Host,
     secret: String,
     passphrase: String,
+}
+
+pub fn category_name(category: &str) -> Result<&str, String> {
+    let name = category.trim();
+    if name.chars().count() > 40 || name.chars().any(char::is_control) {
+        return Err("Use a category name of at most 40 characters".into());
+    }
+    Ok(name)
 }
 
 const FORMAT: &[u8] = b"harbor-ssh/v1";
@@ -184,7 +195,8 @@ impl Vault {
             .ok_or("Host not found")?;
         Ok((r.entry.clone(), r.secret.clone(), r.passphrase.clone()))
     }
-    pub fn save(&self, entry: Host, secret: String, passphrase: String) -> Result<(), String> {
+    // Returns the ID of the saved host, which is new when `entry.id` was empty.
+    pub fn save(&self, entry: Host, secret: String, passphrase: String) -> Result<String, String> {
         if !entry.target() {
             return Err("Invalid host, port, label or username".into());
         }
@@ -196,12 +208,15 @@ impl Vault {
         if !matches!(record.entry.kind.as_str(), "password" | "key") {
             return Err("Invalid credential kind".into());
         }
+        let mut id = record.entry.id.clone();
+        let saved = &mut id;
         self.update(move |state| {
             if record.entry.id.is_empty() {
                 if record.secret.is_empty() {
                     return Err("Credential required".into());
                 }
                 record.entry.id = uuid::Uuid::new_v4().to_string();
+                saved.clone_from(&record.entry.id);
                 state.hosts.push(record);
             } else {
                 let old = state
@@ -227,7 +242,8 @@ impl Vault {
                 *old = record;
             }
             Ok(())
-        })
+        })?;
+        Ok(id)
     }
     pub fn delete(&self, id: &str) -> Result<(), String> {
         self.update(|state| {
@@ -237,6 +253,26 @@ impl Vault {
                 .position(|r| r.entry.id == id)
                 .ok_or("Host not found")?;
             state.hosts.remove(i);
+            state.categories.remove(id);
+            Ok(())
+        })
+    }
+
+    pub fn categories(&self) -> Result<BTreeMap<String, String>, String> {
+        Ok(Self::load(&self.db, &self.key)?.categories)
+    }
+    // An empty name removes the host from its category.
+    pub fn categorize(&self, id: &str, category: &str) -> Result<(), String> {
+        let name = category_name(category)?;
+        if id.is_empty() || id.len() > 64 {
+            return Err("Host not found".into());
+        }
+        self.update(|state| {
+            if name.is_empty() {
+                state.categories.remove(id);
+            } else {
+                state.categories.insert(id.into(), name.into());
+            }
             Ok(())
         })
     }
@@ -385,6 +421,40 @@ mod tests {
         assert!(v.list().unwrap().is_empty());
     }
 
+    #[test]
+    fn categories_are_local_encrypted_and_follow_the_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.db");
+        let v = Vault::open(&path, "pw").unwrap();
+        let id = v.save(host(), "secret".into(), String::new()).unwrap();
+        assert_eq!(v.list().unwrap()[0].id, id);
+        assert!(v.categories().unwrap().is_empty());
+        v.categorize(&id, "  private-category ").unwrap();
+        // A server shared by someone else is not in the vault but can still be grouped.
+        v.categorize("shared-id", "Team").unwrap();
+        assert!(v.categorize(&id, &"x".repeat(41)).is_err());
+        assert!(v.categorize(&id, "a\nb").is_err());
+        assert!(v.categorize("", "Team").is_err());
+        let mut entry = v.list().unwrap().remove(0);
+        entry.label = "renamed".into();
+        assert_eq!(v.save(entry, String::new(), String::new()).unwrap(), id);
+        drop(v);
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(!bytes.windows(16).any(|w| w == b"private-category"));
+        let v = Vault::open(&path, "pw").unwrap();
+        let saved = v.categories().unwrap();
+        assert_eq!(saved.get(&id).map(String::as_str), Some("private-category"));
+        assert_eq!(saved.len(), 2);
+        // The category is not part of the record that sharing seals for other accounts.
+        assert!(!serde_json::to_string(&v.get(&id).unwrap().0)
+            .unwrap()
+            .contains("private-category"));
+        v.categorize("shared-id", " ").unwrap();
+        v.delete(&id).unwrap();
+        assert!(v.categories().unwrap().is_empty());
+        let old: State = serde_json::from_str(r#"{"hosts":[],"pins":[]}"#).unwrap();
+        assert!(old.categories.is_empty());
+    }
     #[test]
     fn vault_pins_are_authenticated_and_never_replaced() {
         let dir = tempfile::tempdir().unwrap();

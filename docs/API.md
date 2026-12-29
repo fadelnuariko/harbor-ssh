@@ -43,18 +43,15 @@ Semua nilai biner berupa base64 standar. Server hanya menyimpan dan meneruskan; 
 
 - `POST /device` body `{key, replace?}`. Mendaftarkan kunci publik X25519 32 byte milik perangkat. Mengirim ulang kunci yang sama aman. Kunci berbeda → `409`, kecuali `replace:true`, yang mengganti kunci dan menghapus semua bagian untuk akun itu.
 - `GET /shares` → array `{id, label, version, updated, sender:{id,name,email}, key, encapped, sealed}`: hanya bagian untuk akun pemanggil. `key` adalah kunci publik pengirim saat menyegel.
-
-**Owner dan admin**
-
 - `GET /devices` → array `{id, name, email, role, key}` akun aktif; `key` bernilai `null` bila akun belum pernah masuk di desktop.
-- `GET /access` → array `{id, label, version, updated, sender:{id,name}, accounts:[{id,name,email}]}`. Tanpa ciphertext.
-- `POST /share` body `{id, base, label, key, grants:[{account, key, encapped, sealed}]}` → `{version}`. `id` UUID huruf kecil. `base` 0 untuk bagian baru, selain itu versi saat ini; seluruh daftar penerima diganti. `key` harus sama dengan kunci terdaftar pemanggil, dan `key` tiap grant harus sama dengan kunci terdaftar penerima saat ini; bila tidak → `409`. 1–50 penerima, `encapped` 32 byte, `sealed` 16–8192 byte.
-- `POST /unshare` body `{id, account?}`. Dengan `account` mencabut satu penerima; tanpa itu menghapus bagian. Bagian tanpa penerima ikut terhapus. Menonaktifkan akun lewat `/member` menghapus semua bagian untuk akun itu.
+- `GET /access` → array `{id, label, version, updated, sender:{id,name}, accounts:[{id,name,email}]}`. Tanpa ciphertext. Owner dan admin menerima semua bagian; akun lain hanya bagian yang ia kirim sendiri.
+- `POST /share` body `{id, base, label, key, grants:[{account, key, encapped, sealed}]}` → `{version}`. `id` UUID huruf kecil. `base` 0 untuk bagian baru, selain itu versi saat ini; seluruh daftar penerima diganti. Hanya pengirim sebuah bagian yang dapat menggantinya; akun lain mendapat `409`, termasuk owner. `key` harus sama dengan kunci terdaftar pemanggil, dan `key` tiap grant harus sama dengan kunci terdaftar penerima saat ini; bila tidak → `409`. 1–50 penerima, `encapped` 32 byte, `sealed` 16–8192 byte. Satu akun paling banyak memegang 200 bagian; bagian baru berikutnya → `429`.
+- `POST /unshare` body `{id, account?}`. Dengan `account` mencabut satu penerima; tanpa itu menghapus bagian. Diizinkan untuk pengirim bagian itu, owner dan admin; akun lain → `403`, ID tak dikenal → `409`. Bagian tanpa penerima ikut terhapus. Menonaktifkan akun lewat `/member` menghapus semua bagian untuk akun itu.
 
 Mencabut hanya menghapus ciphertext di server. Credential yang sudah dibuka di perangkat penerima harus dirotasi di host SSH.
 
 ## Kegagalan
 
-Error aplikasi umumnya `{"error":"pesan"}`; validasi JSON Axum atau reverse proxy dapat menghasilkan teks biasa. Tangani HTTP status, bukan string pesan. `400` input salah, `401` sesi/login/sandi lama tidak valid, `403` izin atau kode ditolak, `409` konflik, `413` body terlalu besar, `415/422` format atau tipe salah, `429` batas permintaan, `500` kesalahan internal. Jangan retry login otomatis dalam loop. Jangan catat password, token atau link undangan ke log.
+Error aplikasi umumnya `{"error":"pesan"}`; validasi JSON Axum atau reverse proxy dapat menghasilkan teks biasa. Tangani HTTP status, bukan string pesan. `400` input salah, `401` sesi/login/sandi lama tidak valid, `403` izin atau kode ditolak, `409` konflik, `413` body terlalu besar, `415/422` format atau tipe salah, `429` batas permintaan atau batas jumlah bagian, `500` kesalahan internal. Jangan retry login otomatis dalam loop. Jangan catat password, token atau link undangan ke log.
 
 Tidak ada endpoint yang membuka koneksi SSH atau menerima isi vault dalam bentuk terbaca. Belum ada grup/tim, reset password terlupa, transfer owner atau penghapusan permanen akun.

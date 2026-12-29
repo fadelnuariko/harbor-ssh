@@ -49,16 +49,29 @@ with tempfile.TemporaryDirectory() as d:
         ok,mk,sid=b(32),b(32),str(uuid.uuid4())
         g=lambda account,key,size=64:dict(account=account,key=key,encapped=b(32),sealed=b(size))
         put=lambda token,expected,grants,base=0,key=ok,id=sid:call('share',token,expected,id=id,base=base,label='Web',key=key,grants=grants)
-        call('devices',user,403);call('device',owner,key=ok);call('device',owner,key=ok)
+        assert {x['id'] for x in call('devices',user)}=={oid,mid};call('device',owner,key=ok);call('device',owner,key=ok)
         call('device',owner,409,key=b(32));call('device',owner,400,key=b(31))
         put(owner,409,[g(mid,mk)]);call('device',user,key=mk)
         assert {x['id']:x['key'] for x in call('devices',owner)}=={oid:ok,mid:mk}
-        put(user,403,[g(oid,ok)],key=mk);put(owner,409,[g(mid,mk)],key=mk);put(owner,409,[g(mid,ok)])
+        # A member shares its own server; only the member may replace it, the member or a manager may withdraw it.
+        own=str(uuid.uuid4());assert put(user,200,[g(oid,ok)],key=mk,id=own)['version']==1
+        assert [x['id'] for x in call('access',user)]==[own] and [x['id'] for x in call('access',owner)]==[own]
+        assert [(x['id'],x['sender']['id']) for x in call('shares',owner)]==[(own,mid)] and not call('shares',user)
+        put(owner,409,[g(mid,mk)],id=own);put(owner,409,[g(mid,mk)],base=1,id=own)
+        assert put(user,200,[g(oid,ok)],key=mk,base=1,id=own)['version']==2 and call('shares',owner)[0]['sender']['id']==mid
+        call('unshare',user,id=own);assert not call('access',user) and not call('shares',owner)
+        put(user,200,[g(oid,ok)],key=mk,id=own);call('unshare',owner,id=own,account=oid);assert not call('access',user)
+        many=[str(uuid.uuid4()) for _ in range(200)]
+        for x in many:put(user,200,[g(oid,ok)],key=mk,id=x)
+        put(user,429,[g(oid,ok)],key=mk,id=own);assert put(user,200,[g(oid,ok)],key=mk,base=1,id=many[0])['version']==2
+        for x in many:call('unshare',user,id=x)
+        assert not call('access',owner)
+        put(owner,409,[g(mid,mk)],key=mk);put(owner,409,[g(mid,ok)])
         put(owner,400,[g(mid,mk)],id='x');put(owner,400,[]);put(owner,400,[g(mid,mk,8193)])
         big=g(mid,mk,8000);assert put(owner,200,[big,g(oid,ok)])['version']==1;put(owner,409,[big])
         got=call('shares',user);assert len(got)==1 and [got[0][k] for k in ('id','label','version','key','encapped','sealed')]==[sid,'Web',1,ok,big['encapped'],big['sealed']]
         assert got[0]['sender']['id']==oid and [x['id'] for x in call('shares',owner)]==[sid]
-        call('access',user,403);acc=call('access',owner)
+        assert not call('access',user);acc=call('access',owner)
         assert len(acc)==1 and {x['id'] for x in acc[0]['accounts']}=={mid,oid} and big['sealed'] not in json.dumps(acc)
         put(owner,409,[g(mid,mk)],base=5);assert put(owner,200,[g(mid,mk)],base=1)['version']==2 and not call('shares',owner)
         call('unshare',user,403,id=sid,account=mid);call('unshare',owner,id=sid,account=mid)

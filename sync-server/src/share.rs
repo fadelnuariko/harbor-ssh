@@ -4,6 +4,8 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 
 const RECIPIENTS: usize = 50;
 const SEALED: usize = 8192;
+// Every account may share, so the number of shares one account can hold on the server is bounded.
+const OWNED: i64 = 200;
 pub const BODY: usize = 1 << 20;
 
 fn bytes(s: &str, min: usize, max: usize) -> Res<Vec<u8>> {
@@ -60,7 +62,7 @@ pub async fn device(State(s): State<Shared>, h: HeaderMap, Json(body): Json<Devi
 }
 pub async fn devices(State(s): State<Shared>, h: HeaderMap) -> Out {
     let mut tx = s.db.begin().await?;
-    actor(&s, &h, &mut tx).await?.manager()?;
+    actor(&s, &h, &mut tx).await?;
     let rows = sqlx::query("SELECT a.id,a.name,a.email,a.role,d.box_pub FROM accounts a LEFT JOIN devices d ON d.account=a.id WHERE a.active=1 ORDER BY a.name")
         .fetch_all(&mut *tx)
         .await?;
@@ -92,8 +94,11 @@ pub async fn shares(State(s): State<Shared>, h: HeaderMap) -> Out {
 }
 pub async fn access(State(s): State<Shared>, h: HeaderMap) -> Out {
     let mut tx = s.db.begin().await?;
-    actor(&s, &h, &mut tx).await?.manager()?;
-    let rows = sqlx::query("SELECT s.id,s.label,s.version,s.updated,s.sender,a.name,r.id,r.name,r.email FROM shares s JOIN accounts a ON a.id=s.sender JOIN grants g ON g.share=s.id JOIN accounts r ON r.id=g.account ORDER BY s.label,s.id,r.name")
+    let a = actor(&s, &h, &mut tx).await?;
+    // Owners and admins see every share; other accounts only the ones they sent.
+    let rows = sqlx::query("SELECT s.id,s.label,s.version,s.updated,s.sender,a.name,r.id,r.name,r.email FROM shares s JOIN accounts a ON a.id=s.sender JOIN grants g ON g.share=s.id JOIN accounts r ON r.id=g.account WHERE ? OR s.sender=? ORDER BY s.label,s.id,r.name")
+        .bind(a.manager().is_ok())
+        .bind(&a.id)
         .fetch_all(&mut *tx)
         .await?;
     let mut result: Vec<Value> = Vec::new();
@@ -129,7 +134,6 @@ pub struct Share {
 pub async fn share(State(s): State<Shared>, h: HeaderMap, Json(body): Json<Share>) -> Out {
     let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
     let a = actor(&s, &h, &mut tx).await?;
-    a.manager()?;
     let label = text(&body.label)?;
     let canonical = uuid::Uuid::parse_str(&body.id).map(|u| u.to_string()).ok();
     if canonical.as_deref() != Some(body.id.as_str())
@@ -148,6 +152,13 @@ pub async fn share(State(s): State<Shared>, h: HeaderMap, Json(body): Json<Share
         return Err(CONFLICT);
     }
     if body.base == 0 {
+        let owned: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shares WHERE sender=?")
+            .bind(&a.id)
+            .fetch_one(&mut *tx)
+            .await?;
+        if owned >= OWNED {
+            return Err(LIMIT);
+        }
         sqlx::query(
             "INSERT INTO shares(id,label,sender,sender_pub,version,updated) VALUES(?,?,?,?,1,?)",
         )
@@ -159,13 +170,14 @@ pub async fn share(State(s): State<Shared>, h: HeaderMap, Json(body): Json<Share
         .execute(&mut *tx)
         .await?;
     } else {
-        if sqlx::query("UPDATE shares SET label=?,sender=?,sender_pub=?,version=version+1,updated=? WHERE id=? AND version=?")
+        // Only the account that created a share may replace it.
+        if sqlx::query("UPDATE shares SET label=?,sender_pub=?,version=version+1,updated=? WHERE id=? AND version=? AND sender=?")
             .bind(label)
-            .bind(&a.id)
             .bind(key)
             .bind(now())
             .bind(&body.id)
             .bind(body.base)
+            .bind(&a.id)
             .execute(&mut *tx)
             .await?
             .rows_affected()
@@ -205,7 +217,15 @@ pub struct Unshare {
 }
 pub async fn unshare(State(s): State<Shared>, h: HeaderMap, Json(body): Json<Unshare>) -> Out {
     let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
-    actor(&s, &h, &mut tx).await?.manager()?;
+    let a = actor(&s, &h, &mut tx).await?;
+    let sender: Option<String> = sqlx::query_scalar("SELECT sender FROM shares WHERE id=?")
+        .bind(&body.id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    // The sender may withdraw its own share; owners and admins may withdraw any.
+    if sender.ok_or(CONFLICT)? != a.id {
+        a.manager()?;
+    }
     let done = if let Some(account) = body.account {
         sqlx::query("DELETE FROM grants WHERE share=? AND account=?")
             .bind(body.id)

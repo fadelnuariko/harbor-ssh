@@ -185,6 +185,7 @@ pub struct Granted {
 pub struct Access {
     pub id: String,
     pub version: i64,
+    pub sender: Sender,
     pub accounts: Vec<Granted>,
 }
 #[derive(Serialize)]
@@ -206,6 +207,7 @@ impl Session {
             200 | 409 => Ok((status, text.to_string())),
             401 => Err("Session expired. Sign in again.".into()),
             403 => Err("Your account is not allowed to do this".into()),
+            429 => Err("Sharing limit reached or too many requests. Stop sharing a server you no longer need, or try again later.".into()),
             _ => Err(format!("Account server error ({status})")),
         }
     }

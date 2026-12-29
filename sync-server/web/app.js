@@ -73,7 +73,7 @@ $("auth").onsubmit = event => {
     $("person").textContent = me.name;
     $("identity").textContent = `${me.email} · ${roles[me.role]}`;
     $("management").hidden = !["admin", "owner"].includes(me.role);
-    if (!$("management").hidden) await refresh();
+    await refresh();
     if (created) return "Akun berhasil dibuat dan Anda sudah masuk.";
   });
 };
@@ -201,14 +201,17 @@ async function loadServers() {
     }
   }
   $("servers").replaceChildren(...lines);
-  if (!servers.length) $("servers").append(element("p", "Belum ada server yang dibagikan."));
+  if (!servers.length) $("servers").append(element("p", $("management").hidden ? "Anda belum membagikan server." : "Belum ada server yang dibagikan."));
 }
 async function refresh() {
-  await loadMembers();
-  await loadInvites();
+  if (!$("management").hidden) {
+    await loadMembers();
+    await loadInvites();
+  }
   await loadServers();
 }
 $("refresh").onclick = () => run(refresh);
+$("refreshServers").onclick = () => run(loadServers);
 function clearLink() {
   $("share").hidden = true;
   $("link").value = "";

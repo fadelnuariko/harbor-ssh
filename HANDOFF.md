@@ -6,11 +6,11 @@ Tujuan: alternatif SSH desktop ringan untuk tim, dengan pengelolaan akses bersam
 
 ## Yang bisa dipakai sekarang
 
-- **Desktop macOS ARM64 (fase 1–1.5):** vault personal terenkripsi, tambah/edit/hapus host, tag dan pencarian, login SSH password atau private key, verifikasi fingerprint, terminal multi-tab, resize, disconnect, reconnect manual. Paket `.app` ditandatangani ad-hoc, belum dinotariskan.
+- **Desktop macOS ARM64 (fase 1–1.5):** vault personal terenkripsi, tambah/edit/hapus host, tag, kategori lokal dan pencarian, login SSH password atau private key, verifikasi fingerprint, terminal multi-tab, resize, disconnect, reconnect manual. Paket `.app` ditandatangani ad-hoc, belum dinotariskan.
 - **Portal akun (fase 2A dan sebagian 2B):** satu organisasi per instalasi, setup owner, login, undangan sekali pakai, perubahan peran, penangguhan, aktivasi, ganti password, logout. Portal dan API berada dalam satu binary Rust. Tidak ada SMTP atau registrasi publik.
 - **Login desktop ke portal:** opsional, terpisah dari unlock vault. Sesi berakhir paling lama 1 jam setelah login karena server belum punya refresh token atau sesi per perangkat.
 - **Paket desktop lain:** `.deb` Ubuntu x86_64 dan `.exe` Windows x64 dibangun oleh `.github/workflows/desktop.yml`. CI hanya membuktikan aplikasi menyala; UI-nya belum pernah diuji di kedua platform.
-- **Berbagi server (tahap 1, baru, belum dipakai dengan data nyata):** owner/admin membagikan satu host ke akun terpilih dari desktop; record disegel dengan HPKE untuk perangkat tiap penerima dan portal hanya menyimpan ciphertext serta label. Panel web menampilkan server → akun dan tombol cabut. Penerima harus pernah masuk di desktop dan harus sedang masuk untuk melihat server bersama. Batasnya ada di `docs/SHARING.md`. **Server produksi belum diperbarui ke versi ini.**
+- **Berbagi server (tahap 1, baru, belum dipakai dengan data nyata):** setiap akun aktif membagikan host miliknya ke akun terpilih dari desktop; record disegel dengan HPKE untuk perangkat tiap penerima dan portal hanya menyimpan ciphertext serta label. Hanya pengirim yang dapat mengubah bagiannya; pengirim, owner dan admin dapat mencabutnya. Panel web menampilkan server → akun dan tombol cabut (owner/admin melihat semua, akun lain miliknya sendiri). Di desktop, host pribadi dan server bersama tampil dalam satu daftar dengan ikon asal, dikelompokkan menurut kategori yang hanya tersimpan di vault pengguna. Penerima harus pernah masuk di desktop dan harus sedang masuk untuk melihat server bersama. Batasnya ada di `docs/SHARING.md`. **Server produksi masih memakai aturan lama (hanya owner/admin yang dapat membagikan) sampai diperbarui ke versi ini.**
 - **Belum tersedia:** grup tim, izin per vault, banyak perangkat per akun, akses offline ke server bersama, sync vault personal. Portal tidak menerima credential SSH terbaca. Penangguhan akun web dan pencabutan bagian tidak memutus sesi SSH dan tidak menghapus credential yang sudah diterima.
 
 ## Mulai kerja di sini
@@ -24,13 +24,13 @@ Tujuan: alternatif SSH desktop ringan untuk tim, dengan pengelolaan akses bersam
 
 **Bolehkah perangkat anggota menerima credential SSH permanen?** Pemilik memutuskan **boleh**: berbagi E2EE per server. Server hanya menyimpan ciphertext; perangkat anggota dapat mendekripsi dan berpotensi mengekspor rahasia. Untuk mencabut akses, rotasi credential pada host tujuan juga diperlukan. Baca `docs/SHARING.md`. Bila kelak anggota tidak boleh memegang rahasia permanen, tinjau SSH certificate berumur pendek atau gateway; jangan memberi server akun saat ini kunci CA.
 
-Masih terbuka: beberapa perangkat per akun, pemulihan identitas setelah vault hilang (saat ini: ganti kunci lalu admin membagikan ulang), verifikasi fingerprint kunci yang dipaksakan, akses offline, dan grup lintas server.
+Masih terbuka: beberapa perangkat per akun, pemulihan identitas setelah vault hilang (saat ini: ganti kunci lalu pengirim membagikan ulang), persetujuan admin sebelum anggota membagikan, verifikasi fingerprint kunci yang dipaksakan, akses offline, dan grup lintas server.
 
 ## Urutan kerja yang disarankan
 
 1. **Rapikan operasi server** — belum ada batas login per IP di proxy (hanya batas global aplikasi), belum ada backup database terjadwal, dan restore backup belum pernah diuji. Jangan melakukan setup uji pada database produksi.
 2. **Sesi desktop yang lebih panjang** — JWT 1 jam memaksa login ulang tiap jam, dan server bersama hilang dari daftar saat sesi berakhir. Tambahkan sesi per perangkat yang bisa dicabut di `sync-server`. Kegagalan API tetap tidak boleh mengunci vault personal.
-3. **Uji berbagi dengan dua orang sungguhan sebelum credential penting** — dialog berbagi dan daftar “Shared with me” baru diuji oleh skrip di macOS, belum oleh manusia dan belum di Ubuntu/Windows. Lalu: review keamanan independen, verifikasi fingerprint yang dipaksakan, deteksi versi lama yang disajikan ulang oleh server.
+3. **Uji berbagi dengan dua orang sungguhan sebelum credential penting** — dialog berbagi dan daftar gabungan (host pribadi + server bersama) baru diuji oleh skrip di macOS, belum oleh manusia dan belum di Ubuntu/Windows. Lalu: review keamanan independen, verifikasi fingerprint yang dipaksakan, deteksi versi lama yang disajikan ulang oleh server.
 
 ## Batas verifikasi
 

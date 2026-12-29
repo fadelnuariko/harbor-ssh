@@ -1,6 +1,6 @@
 # Harbor SSH
 
-Klien SSH desktop ringan untuk tim internal. Ada dua aplikasi: desktop untuk SSH dan portal web untuk akun organisasi. Mendaftarkan anggota di portal **tidak** otomatis memberikan akses SSH; owner atau admin membagikan server satu per satu dari aplikasi desktop, terenkripsi untuk perangkat penerima.
+Klien SSH desktop ringan untuk tim internal. Ada dua aplikasi: desktop untuk SSH dan portal web untuk akun organisasi. Mendaftarkan anggota di portal **tidak** otomatis memberikan akses SSH; setiap akun membagikan server miliknya satu per satu dari aplikasi desktop, terenkripsi untuk perangkat penerima.
 
 **Mulai dari [serah terima proyek](HANDOFF.md)** jika Anda akan melanjutkan pengembangan. Snapshot 29 Desember 2026 · versi uji internal 0.1.0.
 

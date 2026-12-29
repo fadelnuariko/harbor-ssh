@@ -14,13 +14,14 @@ Pemilik memilih distribusi credential terenkripsi dan menerima konsekuensinya: a
 
 Tahap 1 sengaja lebih kecil daripada rancangan tim di bawah. Tidak ada kunci tim, epoch, maupun roster bertanda tangan; setiap server dibungkus langsung untuk tiap penerima.
 
-1. **Identitas perangkat.** Satu pasangan kunci X25519 per akun, dibuat di aplikasi desktop saat pertama kali masuk. Kunci privat disimpan di dalam vault personal terenkripsi dan tidak pernah dikirim. Kunci publik (32 byte) didaftarkan ke server. Mengganti kunci (misalnya setelah vault hilang) menghapus semua bagian yang ditujukan ke akun itu; admin harus membagikan ulang.
-2. **Pembungkusan.** Admin atau pemilik membagikan sebuah host dari aplikasi desktop. Record host (label, alamat, port, username, jenis, rahasia, passphrase) diserialisasi lalu disegel satu kali untuk setiap penerima dengan HPKE RFC 9180 memakai crate `hpke`: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM, mode Auth dengan kunci pengirim. `info` berisi penanda format `harbor-ssh share v1`. Data autentikasi mengikat ID bagian, versi, ID akun pengirim dan ID akun penerima, sehingga segel tidak dapat dipindahkan ke bagian, versi atau penerima lain. Tidak ada algoritma buatan sendiri.
+1. **Identitas perangkat.** Satu pasangan kunci X25519 per akun, dibuat di aplikasi desktop saat pertama kali masuk. Kunci privat disimpan di dalam vault personal terenkripsi dan tidak pernah dikirim. Kunci publik (32 byte) didaftarkan ke server. Mengganti kunci (misalnya setelah vault hilang) menghapus semua bagian yang ditujukan ke akun itu; pengirimnya harus membagikan ulang.
+2. **Pembungkusan.** Setiap akun aktif dapat membagikan host miliknya sendiri dari aplikasi desktop kepada akun lain di organisasi yang sama. Record host (label, alamat, port, username, jenis, rahasia, passphrase) diserialisasi lalu disegel satu kali untuk setiap penerima dengan HPKE RFC 9180 memakai crate `hpke`: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM, mode Auth dengan kunci pengirim. `info` berisi penanda format `harbor-ssh share v1`. Data autentikasi mengikat ID bagian, versi, ID akun pengirim dan ID akun penerima, sehingga segel tidak dapat dipindahkan ke bagian, versi atau penerima lain. Tidak ada algoritma buatan sendiri.
 3. **Yang disimpan server.** Per bagian: ID, label tampilan, akun pengirim, kunci publik pengirim saat menyegel, versi dan waktu. Per penerima: ciphertext. Server tidak pernah menerima alamat, username, password, private key maupun passphrase dalam bentuk terbaca.
 4. **Label terlihat oleh server.** Panel web perlu menampilkan “server mana untuk akun mana”, sehingga label tampilan disimpan tanpa enkripsi. Beri nama yang tidak membocorkan hal sensitif.
-5. **Otorisasi.** Server menegakkan: hanya pemilik dan admin yang dapat membuat, mengubah atau mencabut bagian; setiap akun hanya dapat mengambil ciphertext miliknya sendiri; akun nonaktif tidak mendapat apa pun dan bagiannya dihapus. Penulisan membawa versi dasar; ketidakcocokan menghasilkan HTTP 409.
-6. **Panel web.** Hanya menampilkan tabel server → akun dan tombol cabut. Panel tidak dapat membuat bagian karena tidak boleh melihat credential.
-7. **Di perangkat penerima.** Server bersama tampil di daftar terpisah, tidak ditulis ke `personal.sqlite`, dan ditampilkan hanya setelah segel serta konteksnya terverifikasi; record yang gagal diverifikasi disembunyikan dan dihitung. Vault personal tetap berfungsi tanpa akun dan tanpa jaringan.
+5. **Otorisasi.** Server menegakkan: setiap akun aktif dapat membuat bagian; hanya pengirimnya yang dapat mengganti isi atau daftar penerima sebuah bagian; pengirim, pemilik atau admin dapat mencabutnya; setiap akun hanya dapat mengambil ciphertext miliknya sendiri; akun nonaktif tidak mendapat apa pun dan bagian untuknya dihapus. Satu akun paling banyak memegang 200 bagian (HTTP 429 bila terlampaui). Penulisan membawa versi dasar; ketidakcocokan menghasilkan HTTP 409.
+6. **Panel web.** Hanya menampilkan tabel server → akun dan tombol cabut. Pemilik dan admin melihat semua bagian; akun lain hanya yang ia kirim sendiri. Panel tidak dapat membuat bagian karena tidak boleh melihat credential.
+7. **Di perangkat penerima.** Server bersama tampil di daftar yang sama dengan host pribadi, ditandai ikon “Shared with you” dan nama pengirim. Record-nya tidak ditulis ke `personal.sqlite` dan ditampilkan hanya setelah segel serta konteksnya terverifikasi; record yang gagal diverifikasi disembunyikan dan dihitung. Vault personal tetap berfungsi tanpa akun dan tanpa jaringan.
+8. **Kategori bersifat lokal.** Pengelompokan host adalah preferensi tiap pengguna. Kategori disimpan di vault personal terenkripsi (ID host → nama), tidak ikut disegel, tidak dikirim ke server, dan tidak terlihat oleh pengirim maupun penerima lain. Kategori juga dapat dipasang pada server bersama; yang tersimpan hanya ID bagian dan nama kategorinya.
 
 ### Batas tahap 1 yang harus diketahui
 
@@ -30,6 +31,9 @@ Tahap 1 sengaja lebih kecil daripada rancangan tim di bawah. Tidak ada kunci tim
 - **Server dapat menahan atau memutar ulang.** Server dapat menyembunyikan pembaruan atau menyajikan kembali versi lama yang pernah sah untuk penerima yang sama. Klien belum mendeteksi hal ini.
 - **Tidak tersimpan di perangkat penerima.** Server bersama hanya ada di memori selama masuk ke akun; tanpa jaringan atau setelah sesi berakhir, daftar itu kosong. Host key server tetap disematkan di vault personal.
 - **Satu perangkat per akun.** Perangkat kedua belum didukung.
+- **Setiap anggota dapat menyebarkan credential.** Tidak ada persetujuan admin sebelum sebuah host dibagikan. Pemilik dan admin dapat melihat label serta penerimanya di panel web dan mencabutnya, tetapi tidak dapat mencegahnya lebih dulu.
+- **Menghapus host yang sedang dibagikan** juga menarik bagiannya. Bila server akun tidak terjangkau, pengguna boleh tetap menghapus; bagian itu lalu tetap ada sampai dicabut dari panel web.
+- **Kategori server bersama yang sudah hilang** tetap tersimpan di vault sampai diganti; belum ada pembersihan otomatis.
 
 ## Rancangan lanjutan (belum dibangun)
 
@@ -47,6 +51,6 @@ Berlaku bila kelak diperlukan vault tim dengan banyak item dan banyak perangkat.
 - Tahap 1 memakai tabel `devices`, `shares` dan `grants` di [skema akun aktif](../sync-server/accounts.sql), merujuk ID `accounts` yang sudah ada. Tidak ada penyimpanan login kedua.
 - [Draf server](../sync-server/schema.sql) (`users`, `teams`, …) dan [draf cache](../client/team-cache.sql) (`teams`, `team_items`, `outbox`) hanya milik rancangan lanjutan dan tidak dipakai tahap 1. Bila kelak dipakai: pisahkan cache per server dan akun, jangan campur dengan `personal.sqlite` tanpa desain migrasi.
 - `CREATE TABLE IF NOT EXISTS` cukup untuk menambah tabel baru, tetapi bukan mekanisme migrasi. Perubahan kolom pada tabel yang sudah berisi data memerlukan migrasi tersendiri.
-- Role web (pemilik, admin, anggota) menentukan siapa yang boleh membagikan. Model grup lintas vault dan Manager/Editor/Connect Only belum diputuskan.
+- Semua role web boleh membagikan host miliknya; role (pemilik, admin) hanya menentukan siapa yang melihat dan boleh mencabut bagian akun lain. Model grup lintas vault dan Manager/Editor/Connect Only belum diputuskan.
 
 Sebelum dipakai untuk server penting, uji minimal dua perangkat, perubahan bersamaan, penggantian perangkat, anggota keluar saat offline, pemulihan backup dan penolakan perubahan tanpa hak. Lakukan review keamanan independen.

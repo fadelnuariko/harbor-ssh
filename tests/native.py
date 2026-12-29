@@ -63,7 +63,7 @@ async def main():
             async with asyncssh.listen('127.0.0.1',0,server_factory=Fixture,server_host_keys=[key],line_editor=False) as server:
                 # Only the ephemeral copy exposes this data through a test command.
                 # Stages with a dash sign in; each account uses its own vault directory.
-                for stage in ['first','reopen','member-join','owner-share','member-connect','owner-withdraw','member-empty']:
+                for stage in ['first','reopen','member-join','owner-share','member-connect','owner-withdraw','member-empty','member-offer','owner-receive']:
                     who=stage.split('-')[0] if '-' in stage else 'owner'
                     env=dict(os.environ,PORT=str(server.get_port()),PIN=key.get_fingerprint(),STAGE=stage,URL=url,EMAIL=users[who][0],PASSWORD=users[who][1])
                     p=await asyncio.create_subprocess_exec(str(root/'target/native-test/debug/client'),cwd=tmp if who=='owner' else tmp/'member',env=env,stdout=(tmp/"result").open("wb"))

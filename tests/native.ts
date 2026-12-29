@@ -20,33 +20,65 @@ async function exercise() {
      if(box().checked!==expected)throw Error('unexpected sharing state')
      box().click();$('#share button.primary').click();await wait(()=>!sharing.open,'sharing saved')
    }
-   if(stage==='member-join'&&$('#team').textContent!=='Nothing shared with you yet')throw Error('unexpected shared list')
-   if(stage==='owner-share')await offerTo(false)
-   if(stage==='owner-withdraw')await offerTo(true)
+   const sent='#hosts .row .name .icon'
+   if(stage==='member-join'&&(has('#hosts .row')||!$('#hosts').textContent?.startsWith('No hosts yet')))throw Error('unexpected host list')
+   if(stage==='owner-share'){await offerTo(false);await wait(()=>has(sent),'shared-with-others mark')}
+   if(stage==='owner-withdraw'){await wait(()=>has(sent),'mark restored after sign-in');await offerTo(true);await wait(()=>!has(sent),'mark removed')}
    if(stage==='member-connect') {
-     await wait(()=>has('#team .row button'),'shared server listed')
-     const entry=$<HTMLButtonElement>('#team .row button')
-     if(document.querySelectorAll('#team .row button').length!==1||!entry.textContent?.includes('Sandbox')||!entry.title.includes('Shared by Owner'))throw Error('shared row')
-     if(has('#hosts .row'))throw Error('shared server listed as a personal host')
-     entry.click()
+     await wait(()=>has('#hosts .row.shared'),'shared server listed')
+     const entry=$<HTMLButtonElement>('#hosts .row.shared button')
+     if(document.querySelectorAll('#hosts .row').length!==1||!entry.textContent?.includes('Sandbox')||!entry.title.includes('Shared by Owner'))throw Error('shared row')
+     if(!has('#hosts .row.shared .badge [aria-label="Shared with you"]')||has('#hosts .group'))throw Error('shared mark')
+     // A received server can be grouped locally but not edited.
+     $('#hosts .row.shared button:last-child').click();await wait(()=>details.open&&!editor.open,'details of shared server')
+     if(!$('#origin').textContent?.includes('Shared by Owner'))throw Error('origin')
+     field('sharedCategory').value='Team';$('#group button.primary').click()
+     await wait(()=>!details.open&&$('#hosts .group')?.textContent==='Team1','category on shared server')
+     $('#hosts .row.shared button').click()
      await wait(()=>question.open,'trust prompt for shared server');if(!$('#question p').textContent?.includes(pin))throw Error('wrong pin')
      $('#question [value=yes]').click();await wait(()=>active?.state==='Connected','shared connection')
      const text=()=>{const buf=active!.term.buffer.active;return Array.from({length:buf.length},(_,i)=>buf.getLine(i)?.translateToString()).join('')}
      await wait(()=>text().includes('READY'),'shared prompt');await close(active!)
-     $('#signout').click();await wait(()=>$('#teamBox').hidden&&!has('#team .row'),'sign out clears shared servers')
+     $('#signout').click();await wait(()=>$('#teamBox').hidden&&!has('#hosts .row')&&!has('#hosts .group'),'sign out clears shared servers')
    }
-   if(stage==='member-empty'&&(has('#team .row')||$('#team').textContent!=='Nothing shared with you yet'))throw Error('withdrawn server still listed')
+   if(stage==='member-empty'&&(has('#hosts .row')||!$('#hosts').textContent?.startsWith('No hosts yet')))throw Error('withdrawn server still listed')
+   if(stage==='member-offer') {
+     // An ordinary member adds a host of its own and shares it.
+     $('#add').click()
+     for(const [k,v] of Object.entries({host:'127.0.0.1',label:'Member box',username:'demo',secret:'fixture',port}))field(k).value=v
+     $('#save button.primary').click();await wait(()=>!editor.open&&has('#hosts .row:not(.shared)'),'member host saved')
+     await offerTo(false);await wait(()=>has(sent),'member shared-with-others mark')
+   }
+   if(stage==='owner-receive') {
+     await wait(()=>has('#hosts .row.shared'),'member server listed for owner')
+     const names=[...document.querySelectorAll('#hosts .group small')].map(n=>n.textContent).join()
+     if(names!=='Lab,Uncategorized')throw Error('groups '+names)
+     const rows=[...document.querySelectorAll<HTMLElement>('#hosts .row')].map(r=>r.className+':'+r.querySelector('.name')?.textContent).join()
+     if(rows!=='row:Sandbox,row shared:Member box')throw Error('merged list '+rows)
+     if(!$<HTMLButtonElement>('#hosts .row.shared button').title.includes('Shared by Member'))throw Error('sender')
+     field('search').value='lab';render()
+     if(document.querySelectorAll('#hosts .row').length!==1||has('#hosts .row.shared'))throw Error('category search')
+   }
    return
  }
  if(stage==='first') {
    $('#add').click()
-   for(const [k,v] of Object.entries({host:'127.0.0.1',label:'Sandbox',username:'demo',secret:'fixture',port}))field(k).value=v
+   for(const [k,v] of Object.entries({host:'127.0.0.1',label:'Sandbox',username:'demo',secret:'fixture',port,category:'Lab'}))field(k).value=v
+   const [wide,narrow,choice]=[field('host'),field('port'),$('#kind')].map(n=>n.getBoundingClientRect())
+   if(narrow.width<90||Math.abs(choice.height-field('username').getBoundingClientRect().height)>0.5||Math.abs(wide.height-narrow.height)>0.5)throw Error(`form layout ${narrow.width} ${choice.height}`)
    $('#save button.primary').click();await wait(()=>!editor.open,'save')
  }
  if(stage==='first') {
-   $('#hosts .row button:last-child').click();field('secret').value='deliberately incorrect';$('#save button.primary').click();await wait(()=>!editor.open,'edit')
+   $('#hosts .row button:last-child').click();await wait(()=>editor.open,'editor')
+   if(field('category').value!=='Lab'||!$('#shareOpen').hidden)throw Error('editor state')
+   field('secret').value='deliberately incorrect';$('#save button.primary').click();await wait(()=>!editor.open,'edit')
  }
- const open=()=>$('#hosts button').click()
+ // The category is kept in the vault across edits and restarts, and its group folds.
+ const head=()=>$<HTMLButtonElement>('#hosts .group')
+ if(head()?.textContent!=='Lab1'||!document.querySelector('#hosts .row .badge [aria-label="Your host"]'))throw Error('category header')
+ head().click();if(document.querySelector('#hosts .row')||head().ariaExpanded!=='false')throw Error('fold')
+ head().click();if(!document.querySelector('#hosts .row'))throw Error('unfold')
+ const open=()=>$('#hosts .row button').click()
  const connected=()=>active?.state==='Connected'
  open()
  if(stage==='first'){

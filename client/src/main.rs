@@ -62,9 +62,19 @@ async fn unlock(
     .await
     .map_err(|_| "Vault worker failed")?
 }
+#[derive(serde::Serialize)]
+struct Listing {
+    hosts: Vec<Host>,
+    categories: std::collections::BTreeMap<String, String>,
+}
 #[tauri::command]
-fn list_hosts(state: State<App>) -> Result<Vec<Host>, String> {
-    state.vault(Vault::list)
+fn list_hosts(state: State<App>) -> Result<Listing, String> {
+    state.vault(|v| {
+        Ok(Listing {
+            hosts: v.list()?,
+            categories: v.categories()?,
+        })
+    })
 }
 #[tauri::command]
 fn save_host(
@@ -72,8 +82,19 @@ fn save_host(
     entry: Host,
     secret: String,
     passphrase: String,
+    category: String,
 ) -> Result<(), String> {
-    state.vault(|v| v.save(entry, secret, passphrase))
+    // Checked first so a rejected name cannot leave a new host saved behind an error.
+    vault::category_name(&category)?;
+    state.vault(|v| {
+        let id = v.save(entry, secret, passphrase)?;
+        v.categorize(&id, &category)
+    })
+}
+// Groups any listed host, including one shared by another account, on this device only.
+#[tauri::command]
+fn set_category(state: State<App>, id: String, category: String) -> Result<(), String> {
+    state.vault(|v| v.categorize(&id, &category))
 }
 #[tauri::command]
 fn delete_host(state: State<App>, id: String) -> Result<(), String> {
@@ -237,6 +258,8 @@ struct Team {
     conflict: bool,
     hosts: Vec<SharedHost>,
     failed: usize,
+    // Personal hosts this account currently shares, with the number of accounts that receive each.
+    outgoing: HashMap<String, usize>,
 }
 // Registers this device's public key, then fetches and opens what was shared with the account.
 // `conflict` means the account already uses the key of another device or vault.
@@ -282,6 +305,7 @@ async fn sync_team(state: State<'_, App>, replace: bool) -> Result<Team, String>
             conflict,
             hosts,
             failed,
+            outgoing: team::outgoing(&session),
         })
     })
     .await
@@ -324,6 +348,17 @@ async fn share_host(
     .await
     .map_err(|_| "Account worker failed")?
 }
+// Withdraws a host this account shared from every account that received it.
+#[tauri::command]
+async fn stop_sharing(state: State<'_, App>, id: String) -> Result<(), String> {
+    let slot = state.account.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let session = slot.lock().unwrap().clone().ok_or(SIGNED_OUT)?;
+        session.unshare(&id)
+    })
+    .await
+    .map_err(|_| "Account worker failed")?
+}
 fn main() {
     tauri::Builder::default()
         .manage(App::default())
@@ -331,6 +366,7 @@ fn main() {
             unlock,
             list_hosts,
             save_host,
+            set_category,
             delete_host,
             connect,
             input,
@@ -341,7 +377,8 @@ fn main() {
             sign_out,
             sync_team,
             share_targets,
-            share_host
+            share_host,
+            stop_sharing
         ])
         .run(tauri::generate_context!())
         .expect("Cannot launch Harbor SSH");
