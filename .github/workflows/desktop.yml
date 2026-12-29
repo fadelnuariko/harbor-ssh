@@ -66,12 +66,13 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: lts/*
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential pkg-config libwebkit2gtk-4.1-dev
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential pkg-config libwebkit2gtk-4.1-dev openssh-server
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: npm --prefix client/ui ci
       - run: python3 tests/deb.py
       - run: cargo test --locked -p client
       - run: python3 tests/account.py
+      - run: python3 tests/openssh.py
       - run: cd target && sha256sum harbor-ssh_*.deb | tee harbor-ssh-deb.sha256
       - uses: actions/upload-artifact@v7
         with:
@@ -140,6 +141,7 @@ jobs:
       - run: python3 tests/package.py
       - run: cargo test --locked -p client
       - run: python3 tests/account.py
+      - run: python3 tests/openssh.py
       - uses: actions/upload-artifact@v7
         with:
           name: harbor-ssh-macos-arm64

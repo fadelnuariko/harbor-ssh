@@ -74,3 +74,44 @@ async fn loopback() {
         assert!(text.contains("100x32") && text.contains("pong ✓"), "{text}");
     }
 }
+#[tokio::test]
+#[ignore = "requires tests/openssh.py"]
+async fn openssh() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = Vault::open(&dir.path().join("test.sqlite"), "not a real passphrase").unwrap();
+    v.save(
+        Host {
+            id: String::new(),
+            label: "openssh".into(),
+            host: "127.0.0.1".into(),
+            username: std::env::var("TEST_USER").unwrap(),
+            port: std::env::var("TEST_PORT").unwrap().parse().unwrap(),
+            kind: "key".into(),
+            tags: "".into(),
+        },
+        std::fs::read_to_string(std::env::var("TEST_KEY").unwrap()).unwrap(),
+        String::new(),
+    )
+    .unwrap();
+    let id = v.list().unwrap().remove(0).id;
+    let store = Arc::new(Mutex::new(Some(v)));
+    let pin = std::env::var("TEST_PIN").unwrap();
+    let live = ssh::open(store, &id, pin, 80, 24).await.unwrap();
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    tx.send(ssh::Action::Input("echo harbor-$((40+2))\nexit\n".into()))
+        .await
+        .unwrap();
+    let mut bytes = Vec::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        live.run(rx, |data| {
+            bytes.extend_from_slice(data);
+            true
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("harbor-42"), "{text}");
+}

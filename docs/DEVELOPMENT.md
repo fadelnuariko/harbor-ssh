@@ -49,10 +49,12 @@ python3 sync-server/tests/accounts.py target/debug/sync-server
 python3 tests/account.py
 uv run --with playwright python sync-server/tests/ui.py target/debug/sync-server
 uv run --with bcrypt --with asyncssh==2.25.0 python tests/loopback.py
+python3 tests/openssh.py
 uv run --with asyncssh==2.25.0 python tests/native.py
 ```
 
 - `cargo test` melewati `loopback` secara sengaja; skrip Python menjalankannya terhadap server SSH sementara, tanpa menyalakan sshd sistem. Mencakup password, private key terenkripsi, PTY, resize dan Unicode.
+- `tests/openssh.py` menyalakan `sshd` OpenSSH sementara di loopback sebagai user saat ini (port acak, kunci sementara, tanpa root dan tanpa menyentuh sshd sistem), lalu membuka shell sungguhan lewat klien dengan private key. Tes ini ada karena fixture `asyncssh` tidak mengirim penyesuaian window sebelum membalas permintaan PTY/shell seperti OpenSSH. Hanya macOS dan Linux; login password terhadap OpenSSH tidak tercakup.
 - `tests/schema.py` hanya memeriksa struktur draf SQL tim. Lulus bukan bukti fitur sync sudah ada.
 - `accounts.py` menguji setup, otorisasi, undangan, penangguhan, token, ganti password, endpoint berbagi (izin, konflik versi, kunci basi, pencabutan, penangguhan), restart dan pemeriksaan sederhana terhadap data yang tersimpan. `ui.py` membuka Chrome headless dengan backend lokal asli, termasuk halaman anggota baru setelah menerima undangan, ganti password, tabel akses server dan tombol cabut.
 - `tests/account.py` menyalakan portal akun sementara di loopback lalu menjalankan tes Rust `account::tests::live`: login desktop berhasil, password salah, server tak terjangkau dan token yang ditolak; lalu `team::tests::live` dengan dua akun dan dua vault sementara: pendaftaran kunci, berbagi, menerima dan membuka, penolakan di perangkat lain, pembaruan, penggantian kunci dan penarikan. Penyegelan sendiri diuji tanpa jaringan di `share::tests`. Jalur TLS diuji terpisah terhadap server HTTPS nyata dengan `TEST_TLS_URL=https://<server> cargo test --locked -p client account::tests::tls -- --ignored --exact`; tes ini mengirim satu percobaan login yang sengaja salah. Form login dan dialog berbagi di UI desktop hanya diuji oleh `native.py` di macOS; tidak ada tes UI otomatis di CI, Ubuntu maupun Windows.

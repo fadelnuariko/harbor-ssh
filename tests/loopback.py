@@ -27,7 +27,7 @@ async def main():
             key=pathlib.Path(d)/'testkey'
             identity.write_private_key(key,passphrase='unlock')
             env=dict(os.environ,TEST_PORT=str(listener.get_port()),TEST_KEY=str(key),TEST_PIN=host.get_fingerprint())
-            p=await asyncio.create_subprocess_exec('cargo','test','-p','client','loopback','--','--ignored','--nocapture',env=env,stdout=asyncio.subprocess.PIPE)
+            p=await asyncio.create_subprocess_exec('cargo','test','-p','client','loopback::loopback','--','--ignored','--exact','--nocapture',env=env,stdout=asyncio.subprocess.PIPE)
             output=(await p.stdout.read()).decode()
             print(output)
             if '1 passed' not in output: raise SystemExit('SSH integration did not pass')

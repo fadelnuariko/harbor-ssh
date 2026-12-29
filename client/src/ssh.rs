@@ -56,9 +56,15 @@ fn transport(_: russh::Error) -> String {
     "SSH transport failed or peer disconnected".into()
 }
 async fn ack(c: &mut Channel<client::Msg>) -> Result<(), String> {
-    match c.wait().await {
-        Some(ChannelMsg::Success) => Ok(()),
-        _ => Err("Server rejected PTY or interactive shell".into()),
+    // OpenSSH may send a window adjustment before it answers the request.
+    loop {
+        match c.wait().await {
+            Some(ChannelMsg::Success) => return Ok(()),
+            None | Some(ChannelMsg::Failure | ChannelMsg::Close | ChannelMsg::Eof) => {
+                return Err("Server rejected PTY or interactive shell".into())
+            }
+            _ => {}
+        }
     }
 }
 pub struct Login {
