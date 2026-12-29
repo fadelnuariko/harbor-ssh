@@ -4724,6 +4724,7 @@ version = "0.1.0"
 dependencies = [
  "argon2 0.5.3",
  "axum",
+ "base64 0.22.1",
  "jsonwebtoken",
  "serde",
  "serde_json",

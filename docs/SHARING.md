@@ -1,26 +1,51 @@
-# Shared Vault dan E2EE — usulan, bukan fitur aktif
+# Berbagi akses SSH dan E2EE
 
-**Status: belum disetujui, belum diimplementasikan, belum ditinjau secara kriptografis.** Jangan mengirim credential SSH ke API akun. Jangan menganggap keanggotaan organisasi memberi izin SSH.
+**Status: rancangan tahap 1 disetujui pemilik dan sedang dibangun. Belum ditinjau secara kriptografis oleh pihak independen.** Jangan mengirim credential SSH dalam bentuk terbaca ke API akun. Jangan menganggap keanggotaan organisasi memberi izin SSH.
 
 ## Pilihan yang menentukan arsitektur
 
-Shared Vault adalah koleksi host dan credential yang diberikan kepada kelompok berizin. E2EE berarti perangkat mengenkripsi sebelum upload dan penerima yang berhak mendekripsi secara lokal. HTTPS tetap wajib. Server masih dapat melihat metadata seperti identitas akun, waktu akses dan ukuran record. Endpoint yang dikuasai pihak lain tidak terlindungi oleh E2EE.
+Berbagi akses berarti host dan credential diberikan kepada akun yang dipilih. E2EE berarti perangkat mengenkripsi sebelum upload dan penerima yang berhak mendekripsi secara lokal. HTTPS tetap wajib. Server masih dapat melihat metadata seperti identitas akun, waktu akses dan ukuran record. Endpoint yang dikuasai pihak lain tidak terlindungi oleh E2EE.
 
 Bila anggota **tidak boleh menerima rahasia permanen**, hentikan jalur distribusi credential. Evaluasi sertifikat SSH berumur singkat atau gateway dengan identitas per anggota dan kebijakan host. Sertifikat yang diterbitkan dan sesi aktif memerlukan aturan pencabutan sendiri. Tombol “Connect Only” saja tidak memenuhi syarat ini.
 
-## Jika distribusi credential disetujui
+Pemilik memilih distribusi credential terenkripsi dan menerima konsekuensinya: anggota yang pernah menerima sebuah server memegang credential-nya, sehingga mencabut akses baru tuntas setelah password atau authorized key di server tujuan diganti.
 
-1. Pisahkan password login, master password lokal, identitas perangkat dan kunci vault. Buat identitas enkripsi X25519 dan tanda tangan Ed25519 di perangkat. Simpan kunci privat di vault terenkripsi. Tentukan mekanisme pendaftaran perangkat baru dan recovery sebelum rilis. Mulai dari satu identitas perangkat per akun bila disetujui.
+## Tahap 1: berbagi per server ke akun terpilih
+
+Tahap 1 sengaja lebih kecil daripada rancangan tim di bawah. Tidak ada kunci tim, epoch, maupun roster bertanda tangan; setiap server dibungkus langsung untuk tiap penerima.
+
+1. **Identitas perangkat.** Satu pasangan kunci X25519 per akun, dibuat di aplikasi desktop saat pertama kali masuk. Kunci privat disimpan di dalam vault personal terenkripsi dan tidak pernah dikirim. Kunci publik (32 byte) didaftarkan ke server. Mengganti kunci (misalnya setelah vault hilang) menghapus semua bagian yang ditujukan ke akun itu; admin harus membagikan ulang.
+2. **Pembungkusan.** Admin atau pemilik membagikan sebuah host dari aplikasi desktop. Record host (label, alamat, port, username, jenis, rahasia, passphrase) diserialisasi lalu disegel satu kali untuk setiap penerima dengan HPKE RFC 9180 memakai crate `hpke`: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM, mode Auth dengan kunci pengirim. `info` berisi penanda format `harbor-ssh share v1`. Data autentikasi mengikat ID bagian, versi, ID akun pengirim dan ID akun penerima, sehingga segel tidak dapat dipindahkan ke bagian, versi atau penerima lain. Tidak ada algoritma buatan sendiri.
+3. **Yang disimpan server.** Per bagian: ID, label tampilan, akun pengirim, kunci publik pengirim saat menyegel, versi dan waktu. Per penerima: ciphertext. Server tidak pernah menerima alamat, username, password, private key maupun passphrase dalam bentuk terbaca.
+4. **Label terlihat oleh server.** Panel web perlu menampilkan “server mana untuk akun mana”, sehingga label tampilan disimpan tanpa enkripsi. Beri nama yang tidak membocorkan hal sensitif.
+5. **Otorisasi.** Server menegakkan: hanya pemilik dan admin yang dapat membuat, mengubah atau mencabut bagian; setiap akun hanya dapat mengambil ciphertext miliknya sendiri; akun nonaktif tidak mendapat apa pun dan bagiannya dihapus. Penulisan membawa versi dasar; ketidakcocokan menghasilkan HTTP 409.
+6. **Panel web.** Hanya menampilkan tabel server → akun dan tombol cabut. Panel tidak dapat membuat bagian karena tidak boleh melihat credential.
+7. **Di perangkat penerima.** Server bersama tampil di daftar terpisah, disimpan terpisah dari data `personal.sqlite`, dan dibuka hanya setelah segel serta konteksnya terverifikasi. Vault personal tetap berfungsi tanpa akun dan tanpa jaringan.
+
+### Batas tahap 1 yang harus diketahui
+
+- **Kepercayaan pada direktori kunci.** Kunci publik penerima dan pengirim diambil dari server. Server yang jahat atau diretas dapat menukar kunci dan membaca bagian berikutnya. Aplikasi menampilkan fingerprint kunci agar dapat dicocokkan lewat kanal lain; verifikasi ini belum dipaksakan.
+- **Pencabutan.** Mencabut menghapus ciphertext di server dan dari daftar penerima saat perangkatnya tersambung lagi. Itu bukan jaminan salinan lama terhapus. Ganti password/authorized key di server tujuan.
+- **Tidak ada kerahasiaan ke depan.** Bila kunci privat perangkat bocor, ciphertext lama yang pernah direkam dapat dibuka.
+- **Server dapat menahan atau memutar ulang.** Server dapat menyembunyikan pembaruan atau menyajikan versi lama. Klien mengingat versi tertinggi yang pernah dilihat dan menolak versi yang lebih rendah.
+- **Satu perangkat per akun.** Perangkat kedua belum didukung.
+
+## Rancangan lanjutan (belum dibangun)
+
+Berlaku bila kelak diperlukan vault tim dengan banyak item dan banyak perangkat.
+
+1. Pisahkan password login, master password lokal, identitas perangkat dan kunci vault. Buat identitas enkripsi X25519 dan tanda tangan Ed25519 di perangkat. Simpan kunci privat di vault terenkripsi. Tentukan mekanisme pendaftaran perangkat baru dan recovery sebelum rilis.
 2. Verifikasi fingerprint pemilik dan anggota melalui kanal independen; jangan percaya direktori kunci server begitu saja. Usulan: daftar anggota dan role bertanda tangan dari admin yang sudah dipercaya, menyertakan identitas tim, epoch, public key dan digest versi sebelumnya. Perangkat offline membutuhkan riwayat perubahan yang dapat diverifikasi.
 3. Admin membuat kunci acak 32 byte per epoch. Bungkus untuk setiap penerima terverifikasi melalui implementasi HPKE RFC 9180 yang teruji (X25519/HKDF-SHA256/AES-GCM). Ikat penerima, fingerprint, tim, epoch dan digest daftar anggota; autentikasi pengirim dan verifikasi konteks sebelum membuka. Jangan merancang algoritma sendiri.
 4. Enkripsi seluruh record host sebelum upload dengan AES-256-GCM, nonce unik per kunci dan metadata autentikasi yang menyertakan versi format, ID tim, ID item, epoch, versi serta tanda penghapusan. Tandatangani header dan ciphertext dengan encoding kanonis. Server menegakkan role, klien juga memverifikasi tanda tangan penulis. Pin SSH lokal dan data personal tidak ikut sync.
 5. Push membawa `base_version` (0 untuk item baru). Transaksi atomik memeriksa role, epoch dan versi, lalu memperbarui versi dan urutan tim. Konflik → HTTP 409, pertahankan draf lokal sampai diputuskan pengguna. Pull berdasarkan cursor urutan; verifikasi sebelum memperbarui cache dan cursor secara atomik. Tombstone harus terautentikasi. Perubahan offline tersimpan terenkripsi di outbox. Tentukan batas offline, retensi tombstone dan perlindungan replay/rollback. Server bisa menahan pembaruan.
 6. Saat akses dicabut: bekukan penulisan, naikkan epoch, buat kunci baru, enkripsi ulang data dan bagikan hanya kepada anggota tersisa. Commit roster, envelope dan record secara atomik. Tolak epoch lama. Purge cache ketika perangkat terhubung kembali bukan jaminan penghapusan salinan lama. Rotasi password/authorized keys dan akhiri sesi pada host tujuan secara terpisah.
 
-## Ketidaksesuaian skema yang harus diselesaikan
+## Skema
 
-- [Skema akun aktif](../sync-server/accounts.sql) memakai `accounts`, sedangkan [draf server](../sync-server/schema.sql) memakai `users`. Jangan membuat penyimpanan login kedua. Rancang migrasi dari ID akun yang sudah ada, termasuk perangkat dan histori roster.
-- [Draf cache](../client/team-cache.sql) menyimpan `teams`, `team_items` dan `outbox`. Pisahkan cache per server dan akun. Tidak boleh mencampur dengan `personal.sqlite` tanpa desain migrasi.
-- Draf awal memakai satu tim per vault dengan admin/reader. Model grup lintas vault, Manager/Editor/Connect Only dan hak owner masih harus diputuskan. Role web saat ini bukan role dekripsi.
+- Tahap 1 memakai tabel `devices`, `shares` dan `grants` di [skema akun aktif](../sync-server/accounts.sql), merujuk ID `accounts` yang sudah ada. Tidak ada penyimpanan login kedua.
+- [Draf server](../sync-server/schema.sql) (`users`, `teams`, …) dan [draf cache](../client/team-cache.sql) (`teams`, `team_items`, `outbox`) hanya milik rancangan lanjutan dan tidak dipakai tahap 1. Bila kelak dipakai: pisahkan cache per server dan akun, jangan campur dengan `personal.sqlite` tanpa desain migrasi.
+- `CREATE TABLE IF NOT EXISTS` cukup untuk menambah tabel baru, tetapi bukan mekanisme migrasi. Perubahan kolom pada tabel yang sudah berisi data memerlukan migrasi tersendiri.
+- Role web (pemilik, admin, anggota) menentukan siapa yang boleh membagikan. Model grup lintas vault dan Manager/Editor/Connect Only belum diputuskan.
 
-Sebelum produksi, uji minimal dua perangkat, perubahan bersamaan, penggantian perangkat, anggota keluar saat offline, pemulihan backup dan penolakan perubahan tanpa hak. Lakukan review keamanan independen.
+Sebelum dipakai untuk server penting, uji minimal dua perangkat, perubahan bersamaan, penggantian perangkat, anggota keluar saat offline, pemulihan backup dan penolakan perubahan tanpa hak. Lakukan review keamanan independen.

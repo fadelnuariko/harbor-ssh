@@ -1,4 +1,4 @@
-import json,os,secrets,socket,subprocess,sys,tempfile,time,urllib.request,urllib.error,pathlib,sqlite3
+import base64,json,os,secrets,socket,subprocess,sys,tempfile,time,urllib.request,urllib.error,pathlib,sqlite3,uuid
 binary=pathlib.Path(sys.argv[1]).resolve()
 with socket.socket() as s:
     s.bind(('127.0.0.1',0));port=s.getsockname()[1]
@@ -45,7 +45,31 @@ with tempfile.TemporaryDirectory() as d:
         call('member',owner,id=mid,role='member',active=True)
         user=login(pw);call('password',user,password=pw,new_password=newpw);call('me',user,401)
         user=login(newpw);call('logout',user);call('me',user,401)
+        user=login(newpw);b=lambda n:base64.b64encode(secrets.token_bytes(n)).decode()
+        ok,mk,sid=b(32),b(32),str(uuid.uuid4())
+        g=lambda account,key,size=64:dict(account=account,key=key,encapped=b(32),sealed=b(size))
+        put=lambda token,expected,grants,base=0,key=ok,id=sid:call('share',token,expected,id=id,base=base,label='Web',key=key,grants=grants)
+        call('devices',user,403);call('device',owner,key=ok);call('device',owner,key=ok)
+        call('device',owner,409,key=b(32));call('device',owner,400,key=b(31))
+        put(owner,409,[g(mid,mk)]);call('device',user,key=mk)
+        assert {x['id']:x['key'] for x in call('devices',owner)}=={oid:ok,mid:mk}
+        put(user,403,[g(oid,ok)],key=mk);put(owner,409,[g(mid,mk)],key=mk);put(owner,409,[g(mid,ok)])
+        put(owner,400,[g(mid,mk)],id='x');put(owner,400,[]);put(owner,400,[g(mid,mk,8193)])
+        big=g(mid,mk,8000);assert put(owner,200,[big,g(oid,ok)])['version']==1;put(owner,409,[big])
+        got=call('shares',user);assert len(got)==1 and [got[0][k] for k in ('id','label','version','key','encapped','sealed')]==[sid,'Web',1,ok,big['encapped'],big['sealed']]
+        assert got[0]['sender']['id']==oid and [x['id'] for x in call('shares',owner)]==[sid]
+        call('access',user,403);acc=call('access',owner)
+        assert len(acc)==1 and {x['id'] for x in acc[0]['accounts']}=={mid,oid} and big['sealed'] not in json.dumps(acc)
+        put(owner,409,[g(mid,mk)],base=5);assert put(owner,200,[g(mid,mk)],base=1)['version']==2 and not call('shares',owner)
+        call('unshare',user,403,id=sid,account=mid);call('unshare',owner,id=sid,account=mid)
+        assert not call('shares',user) and not call('access',owner);call('unshare',owner,409,id=sid)
+        put(owner,200,[g(mid,mk)]);mk=b(32);call('device',user,key=mk,replace=True);assert not call('shares',user) and not call('access',owner)
+        put(owner,200,[g(mid,mk)]);call('member',owner,id=mid,role='member',active=False);assert not call('access',owner)
+        put(owner,409,[g(mid,mk)]);call('member',owner,id=mid,role='member',active=True)
+        put(owner,200,[g(mid,mk),g(oid,ok)]);call('unshare',owner,id=sid);assert not call('access',owner)
+        last=g(mid,mk);put(owner,200,[last])
         p.terminate();p.wait();p=start();assert call('me',login(newpw))['organization']=='Harbor'
+        assert call('shares',login(newpw))[0]['sealed']==last['sealed']
         assert all(x.encode() not in f.read_bytes() for f in pathlib.Path(d).glob('*.sqlite*') for x in (pw,newpw,code,secret,invite))
-        print('PASS bootstrap, auth, roles, invitations, suspension, password, logout, restart, storage')
+        print('PASS bootstrap, auth, roles, invitations, suspension, password, logout, sharing, restart, storage')
     finally:p.terminate();p.wait()

@@ -19,6 +19,7 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 use sync_server::*;
+mod share;
 struct App {
     db: SqlitePool,
     secret: String,
@@ -316,6 +317,9 @@ async fn write(
                 .bind(&uid)
                 .execute(&mut *tx)
                 .await?;
+            if !active {
+                share::forget(&mut tx, &uid).await?;
+            }
             if !active || role != "admin" {
                 sqlx::query("DELETE FROM invitations WHERE creator=?")
                     .bind(uid)
@@ -365,6 +369,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
  .route("/api/status",get(status)).route("/api/login",post(login))
  .route("/api/setup",post(|State(s):State<Shared>,Json(input):Json<Signup>|register(s,input,true)))
  .route("/api/join",post(|State(s):State<Shared>,Json(input):Json<Signup>|register(s,input,false)))
+ .route("/api/device",post(share::device)).route("/api/devices",get(share::devices))
+ .route("/api/shares",get(share::shares)).route("/api/access",get(share::access))
+ .route("/api/unshare",post(share::unshare))
+ .route("/api/share",post(share::share).layer(DefaultBodyLimit::max(share::BODY)))
  .route("/api/{action}",get(read).post(write)).layer(DefaultBodyLimit::max(8192))
  .layer(axum::middleware::map_response(|mut response:axum::response::Response|async move{
  for(k,v) in [("cache-control","no-store"),("content-security-policy","default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"),("referrer-policy","no-referrer"),("x-content-type-options","nosniff")] {response.headers_mut().insert(k,v.parse().unwrap());}response.into_response()})).with_state(state);
