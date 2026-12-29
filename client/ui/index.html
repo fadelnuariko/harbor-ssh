@@ -12,6 +12,7 @@
     <input id="search" type="search" placeholder="Search hosts, tags or categories" aria-label="Search hosts">
     <header class="flex items-center gap-2"><small class="mr-auto">Hosts</small><button id="sync" hidden title="Check for servers shared with you">Refresh</button><button id="add" class="primary">+ Add</button></header>
     <div id="hosts" class="overflow-y-auto flex-1"></div>
+    <p id="listNote" role="alert" class="text-xs"></p>
     <div id="teamBox" hidden class="grid gap-2">
       <p id="teamNote" class="text-xs wrap-anywhere whitespace-pre-line"></p>
       <button id="adopt" hidden>Use this device for sharing</button>
@@ -71,7 +72,7 @@
       <label>Passphrase (optional)<input id="passphrase" type="password"></label></div>
       <p id="keep">Leave the secret blank to retain saved credentials.</p>
       <div class="grid grid-cols-2 gap-3">
-        <label>Category<input id="category" maxlength="40" list="categories" placeholder="Only on this device"></label>
+        <label>Category<input id="category" maxlength="40" placeholder="Select or type a new one" title="Saved only in your own vault. It is never shared."></label>
         <label>Tags<input id="tags" placeholder="web, staging"></label>
       </div>
       <p role="alert"></p>
@@ -92,13 +93,12 @@
     <form id="group" class="grid gap-3" autocomplete="off">
       <h2></h2>
       <p id="origin" class="whitespace-pre-line wrap-anywhere"></p>
-      <label>Category<input id="sharedCategory" maxlength="40" list="categories" placeholder="Only on this device"></label>
+      <label>Category<input id="sharedCategory" maxlength="40" placeholder="Select or type a new one"></label>
       <p>This server was shared with you, so its address and credential cannot be changed here. The category is saved only in your own vault.</p>
       <p role="alert"></p>
       <div class="flex justify-end gap-2"><button id="detailsCancel" type="button">Cancel</button><button class="primary">Save</button></div>
     </form>
   </dialog>
-  <datalist id="categories"></datalist>
   <dialog id="question"><form method="dialog" class="grid gap-4"><h2></h2><p class="whitespace-pre-wrap wrap-anywhere"></p><div class="flex justify-end gap-2"><button autofocus value="no">Cancel</button><button value="yes"></button></div></form></dialog>
 </body>
 </html>

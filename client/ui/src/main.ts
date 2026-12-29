@@ -4,7 +4,8 @@ import { FitAddon } from '@xterm/addon-fit'
 import './style.css'
 import '@xterm/xterm/css/xterm.css'
 import { fuzzy } from './fuzzy'
-import { groups } from './groups'
+import { existing, groups } from './groups'
+import { combo } from './combo'
 
 // sender is set only on servers shared by another account; those are read-only here.
 type Host = { id: string; label: string; host: string; port: number; username: string; kind: 'password' | 'key'; tags: string; sender?: string; fingerprint?: string }
@@ -82,7 +83,11 @@ function hostRow(h: Host) {
   row.className = shared ? 'row shared' : 'row'
   const source = shared ? `Shared by ${h.sender} · device key ${h.fingerprint}`
     : sent ? `Your host · shared with ${sent} account${sent > 1 ? 's' : ''}` : 'Your host · only on this device'
-  const open = button('', `Connect to ${address(h)}\n${source}`, () => openTab(h))
+  const open = button('', `Connect to ${address(h)}\n${source}${headed ? '\nDrag onto a category to move it' : ''}`, () => openTab(h))
+  row.onpointerdown = event => {
+    if (headed && event.button === 0 && event.pointerType !== 'touch') drag = { host: h, x: event.clientX, y: event.clientY }
+  }
+  if (drag?.ghost && drag.host.id === h.id) row.classList.add('moving')
   const name = span('name', span('', h.label))
   if (sent) name.append(icon('sent', 'Shared with others'))
   open.append(span('badge', icon(shared ? 'shared' : 'local', shared ? 'Shared with you' : 'Your host')), span('text', name, span('detail', address(h))))
@@ -91,6 +96,13 @@ function hostRow(h: Host) {
 }
 let collapsed = new Set<string>()
 try { collapsed = new Set(JSON.parse(localStorage.getItem('collapsed') ?? '[]') as string[]) } catch {}
+// Category names in use, optionally leaving out one host so that its own category can be respelled.
+const names = (except = '') => groups([...hosts, ...team].filter(h => h.id !== except), categories).filter(g => g.name).map(g => g.name)
+// Dragging a row onto another category moves the host there. Built on pointer events, which behave the same in every
+// desktop WebView; HTML5 drag and drop does not.
+let drag: { host: Host; x: number; y: number; ghost?: HTMLElement; over?: HTMLElement } | undefined
+let dropped = false
+let headed = false
 function render() {
   const list = $('#hosts')
   const all = [...hosts, ...team]
@@ -99,10 +111,16 @@ function render() {
   const sections = groups(visible, categories)
   list.replaceChildren()
   // Headers appear only once the user has made a category; a search shows every match regardless of folded groups.
-  const headed = sections.some(g => g.name)
+  headed = sections.some(g => g.name)
+  // While a host is dragged there must be a place to drop it that takes it out of its category.
+  if (drag?.ghost && !sections.some(g => !g.name)) sections.push({ name: '', items: [] })
   for (const g of sections) {
     const key = g.name.toLowerCase()
     const folded = headed && !query && collapsed.has(key)
+    const section = document.createElement('div')
+    section.className = 'section'
+    section.dataset.category = g.name
+    list.append(section)
     if (headed) {
       const head = button('', folded ? 'Show hosts' : 'Hide hosts', () => {
         if (!collapsed.delete(key)) collapsed.add(key)
@@ -113,14 +131,67 @@ function render() {
       head.ariaExpanded = String(!folded)
       const title = document.createElement('small')
       title.textContent = g.name || 'Uncategorized'
-      head.append(icon(folded ? 'closed' : 'open'), title, span('detail', String(g.items.length)))
-      list.append(head)
+      head.append(icon(folded ? 'closed' : 'open'), title, span('detail', g.items.length ? String(g.items.length) : 'Drop here'))
+      section.append(head)
     }
-    if (!folded) list.append(...g.items.map(hostRow))
+    if (!folded) section.append(...g.items.map(hostRow))
   }
   if (!visible.length) list.textContent = all.length ? 'No matching hosts' : signedIn ? 'No hosts yet. Add one, or wait for a server to be shared with you.' : 'No saved hosts'
-  $('#categories').replaceChildren(...groups(all, categories).filter(g => g.name).map(g => new Option(g.name)))
 }
+// The group under the pointer, unless the dragged host is already in it.
+function dropTarget(host: Host, x: number, y: number) {
+  const section = document.elementFromPoint(x, y)?.closest<HTMLElement>('#hosts .section')
+  return section && section.dataset.category!.toLowerCase() !== (categories[host.id] ?? '').toLowerCase() ? section : undefined
+}
+function endDrag() {
+  const moving = drag?.ghost
+  drag = undefined
+  if (!moving) return
+  moving.remove()
+  document.body.classList.remove('dragging')
+  // The click that ends a drag must not open a terminal.
+  dropped = true
+  setTimeout(() => dropped = false)
+  render()
+}
+addEventListener('pointermove', event => {
+  if (!drag) return
+  // The button was released somewhere this window could not see.
+  if (!(event.buttons & 1)) return endDrag()
+  if (!drag.ghost) {
+    if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 6) return
+    drag.ghost = span('ghost', drag.host.label)
+    document.body.append(drag.ghost)
+    document.body.classList.add('dragging')
+    render()
+  }
+  drag.ghost.style.transform = `translate(${event.clientX + 12}px,${event.clientY + 12}px)`
+  const list = $('#hosts')
+  const box = list.getBoundingClientRect()
+  if (event.clientY < box.top + 28) list.scrollTop -= 14
+  else if (event.clientY > box.bottom - 28) list.scrollTop += 14
+  drag.over?.classList.remove('over')
+  drag.over = dropTarget(drag.host, event.clientX, event.clientY)
+  drag.over?.classList.add('over')
+})
+addEventListener('pointerup', async event => {
+  const host = drag?.ghost && drag.host
+  const category = host ? dropTarget(host, event.clientX, event.clientY)?.dataset.category : undefined
+  endDrag()
+  if (!host || category === undefined) return
+  try {
+    await invoke('set_category', { id: host.id, category })
+    $('#listNote').textContent = ''
+    await refresh()
+  } catch (error) { $('#listNote').textContent = String(error) }
+})
+addEventListener('pointercancel', endDrag)
+addEventListener('keydown', event => { if (event.key === 'Escape') endDrag() })
+addEventListener('click', event => {
+  if (!dropped) return
+  event.stopPropagation()
+  event.preventDefault()
+}, true)
 search.oninput = render
 vault.oncancel = event => event.preventDefault()
 vault.showModal()
@@ -301,7 +372,7 @@ $('#group').onsubmit = async event => {
   event.preventDefault()
   if (!grouping) return
   try {
-    await invoke('set_category', { id: grouping.id, category: field('sharedCategory').value })
+    await invoke('set_category', { id: grouping.id, category: existing(names(grouping.id), field('sharedCategory').value) })
     await refresh()
     details.close()
   } catch (error) { $('#details [role=alert]').textContent = String(error) }
@@ -379,8 +450,10 @@ $('#save').onsubmit = event => {
   }
   const key = entry.kind === 'key'
   const secret = field(key ? 'key' : 'secret').value
-  void update('save_host', { entry, secret, passphrase: key && secret ? field('passphrase').value : '', category: field('category').value })
+  void update('save_host', { entry, secret, passphrase: key && secret ? field('passphrase').value : '', category: existing(names(editing?.id), field('category').value) })
 }
+combo(field('category'), () => names())
+combo(field('sharedCategory'), () => names())
 
 type Tab = { node: HTMLElement; pane: HTMLElement; term: Terminal; fit: FitAddon; host: Host; session: string; state: 'Connecting' | 'Connected' | 'Closed'; note: string }
 const tabs = new Set<Tab>()

@@ -1,6 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { groups } from '../src/groups.ts'
+import { choices, existing, groups } from '../src/groups.ts'
+test('category field lists matches and offers to create only a new name', () => {
+  const names = ['Lab', 'Production', 'Staging']
+  assert.deepEqual(choices(names, ''), { matches: names, create: '' })
+  assert.deepEqual(choices(names, ' ag '), { matches: ['Staging'], create: 'ag' })
+  assert.deepEqual(choices(names, 'LAB'), { matches: ['Lab'], create: '' })
+  assert.deepEqual(choices(names, 'Office'), { matches: [], create: 'Office' })
+  assert.deepEqual(choices([], 'First'), { matches: [], create: 'First' })
+})
+test('a typed name reuses the spelling of an existing category', () => {
+  assert.equal(existing(['Lab', 'Production'], ' lab '), 'Lab')
+  assert.equal(existing(['Lab'], ' New one '), 'New one')
+  assert.equal(existing(['Lab'], '  '), '')
+})
 const host = (id, label) => ({ id, label })
 test('one unnamed group when nothing is categorized', () => {
   const out = groups([host('b', 'beta'), host('a', 'Alpha')], {})

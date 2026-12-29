@@ -6,6 +6,21 @@ async function exercise() {
    for(let i=0;i<150;i++){ if(test())return;await new Promise(r=>setTimeout(r,40)) }
    throw Error(label+' '+$('#status').textContent+' '+$('#vault [role=alert]').textContent+' '+$('#editor [role=alert]').textContent)
  }
+ const pointer=(type:string,x:number,y:number,target:EventTarget=window,buttons=1)=>target.dispatchEvent(new PointerEvent(type,{bubbles:true,button:0,buttons,clientX:x,clientY:y,pointerType:'mouse'}))
+ const dragTo=async(row:string,target:()=>HTMLElement|null)=>{
+   const from=$(row).getBoundingClientRect();pointer('pointerdown',from.x+20,from.y+10,$(row))
+   pointer('pointermove',from.x+22,from.y+12);if(document.querySelector('.ghost'))throw Error('drag started by a small movement')
+   pointer('pointermove',from.x+40,from.y+30)
+   await wait(()=>!!document.querySelector('.ghost')&&!!document.querySelector('#hosts .row.moving')&&!!target(),'drag started')
+   const to=target()!.getBoundingClientRect();pointer('pointermove',to.x+20,to.y+10)
+   if(!target()!.classList.contains('over'))throw Error('drop target not marked')
+   pointer('pointerup',to.x+20,to.y+10,window,0)
+   if(document.querySelector('.ghost'))throw Error('drag not finished')
+   // The click a real mouse sends after the release must not connect.
+   const before=tabs.size;$(row+' button').click();if(tabs.size!==before)throw Error('drop opened a terminal')
+ }
+ const menu=(id:string)=>[...document.querySelectorAll<HTMLElement>(`#${id}Menu:not([hidden]) [role=option]`)]
+ const choose=(option:HTMLElement)=>option.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,cancelable:true}))
  field('password').value='temporary-native-test';$('#unlock button').click()
  await wait(()=>!vault.open,'unlock')
  if(stage.includes('-')) {
@@ -56,6 +71,16 @@ async function exercise() {
      const rows=[...document.querySelectorAll<HTMLElement>('#hosts .row')].map(r=>r.className+':'+r.querySelector('.name')?.textContent).join()
      if(rows!=='row:Sandbox,row shared:Member box')throw Error('merged list '+rows)
      if(!$<HTMLButtonElement>('#hosts .row.shared button').title.includes('Shared by Member'))throw Error('sender')
+     // A received server is dragged into a category, then taken out again with the category select.
+     const labels=()=>[...document.querySelectorAll('#hosts .group')].map(n=>n.textContent).join()
+     await dragTo('#hosts .row.shared',()=>document.querySelector<HTMLElement>('#hosts .section[data-category="Lab"]'))
+     await wait(()=>labels()==='Lab2'&&has('#hosts .row.shared'),'shared server dropped on a category')
+     $('#hosts .row.shared button:last-child').click();await wait(()=>details.open,'details after drop')
+     if(field('sharedCategory').value!=='Lab')throw Error('category after drop')
+     field('sharedCategory').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))
+     if(menu('sharedCategory').map(o=>o.textContent+':'+o.ariaSelected).join()!=='No category:false,Lab:true')throw Error('category select '+menu('sharedCategory').map(o=>o.textContent+':'+o.ariaSelected).join())
+     choose(menu('sharedCategory')[0]);if(field('sharedCategory').value!==''||menu('sharedCategory').length)throw Error('select no category')
+     $('#group button.primary').click();await wait(()=>!details.open&&labels()==='Lab1,Uncategorized1','category removed with the select')
      field('search').value='lab';render()
      if(document.querySelectorAll('#hosts .row').length!==1||has('#hosts .row.shared'))throw Error('category search')
    }
@@ -78,6 +103,23 @@ async function exercise() {
  if(head()?.textContent!=='Lab1'||!document.querySelector('#hosts .row .badge [aria-label="Your host"]'))throw Error('category header')
  head().click();if(document.querySelector('#hosts .row')||head().ariaExpanded!=='false')throw Error('fold')
  head().click();if(!document.querySelector('#hosts .row'))throw Error('unfold')
+ if(stage==='first') {
+   // Dragging the host out of its only category removes the headers; typing a new name in the editor creates the category again.
+   await dragTo('#hosts .row',()=>document.querySelector<HTMLElement>('#hosts .section[data-category=""]'))
+   await wait(()=>!document.querySelector('#hosts .group')&&!!document.querySelector('#hosts .row'),'host dragged out of its category')
+   $('#hosts .row button:last-child').click();await wait(()=>editor.open,'editor after drag')
+   const input=field('category');if(input.value!=='')throw Error('category kept after drag')
+   input.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))
+   if(menu('category').map(o=>o.textContent).join()!=='No category')throw Error('empty category select')
+   input.value='Lab';input.dispatchEvent(new Event('input',{bubbles:true}))
+   if(menu('category').map(o=>o.textContent).join()!=='Create “Lab”')throw Error('create option '+menu('category').map(o=>o.textContent).join())
+   const list=$('#categoryMenu').getBoundingClientRect(),box=input.getBoundingClientRect()
+   if(Math.abs(list.left-box.left)>1||Math.abs(list.width-box.width)>1||(list.top<box.bottom&&list.bottom>box.top)||list.top<0||list.bottom>innerHeight)throw Error('category list position')
+   input.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}))
+   input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))
+   if(input.value!=='Lab'||menu('category').length||!editor.open)throw Error('keyboard choice')
+   $('#save button.primary').click();await wait(()=>!editor.open&&head()?.textContent==='Lab1','category created by typing')
+ }
  const open=()=>$('#hosts .row button').click()
  const connected=()=>active?.state==='Connected'
  open()
