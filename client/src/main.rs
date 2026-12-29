@@ -1,4 +1,5 @@
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
+mod account;
 #[cfg(test)]
 mod loopback;
 mod ssh;
@@ -14,10 +15,12 @@ use tauri::{ipc::Channel, Manager, State};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 type Sessions = Arc<Mutex<HashMap<String, mpsc::Sender<Action>>>>;
+type Account = Arc<Mutex<Option<account::Session>>>;
 #[derive(Default)]
 struct App {
     store: Store,
     sessions: Sessions,
+    account: Account,
 }
 impl App {
     fn vault<T>(&self, f: impl FnOnce(&Vault) -> Result<T, String>) -> Result<T, String> {
@@ -145,6 +148,50 @@ fn resize(state: State<App>, session: String, cols: u32, rows: u32) -> Result<()
 fn disconnect(state: State<App>, session: String) {
     state.sessions.lock().unwrap().remove(&session);
 }
+#[tauri::command]
+async fn sign_in(
+    state: State<'_, App>,
+    server: String,
+    email: String,
+    password: String,
+) -> Result<account::Profile, String> {
+    let password = Zeroizing::new(password);
+    let slot = state.account.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let session = account::sign_in(&server, &email, &password)?;
+        let profile = session.profile.clone();
+        *slot.lock().unwrap() = Some(session);
+        Ok(profile)
+    })
+    .await
+    .map_err(|_| "Account worker failed")?
+}
+// Asks the server whether the session is still accepted. A network failure keeps it.
+#[tauri::command]
+async fn account_status(state: State<'_, App>) -> Result<Option<account::Profile>, String> {
+    let slot = state.account.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(session) = slot.lock().unwrap().clone() else {
+            return Ok(None);
+        };
+        let latest = session.refresh()?;
+        let mut current = slot.lock().unwrap();
+        if current.as_ref().is_some_and(|s| s.same(&session)) {
+            match latest {
+                Some(profile) => current.as_mut().unwrap().profile = profile,
+                None => *current = None,
+            }
+        }
+        Ok(current.as_ref().map(|s| s.profile.clone()))
+    })
+    .await
+    .map_err(|_| "Account worker failed")?
+}
+// Forgets the token on this device only; the API's logout would end every session of the account.
+#[tauri::command]
+fn sign_out(state: State<App>) {
+    *state.account.lock().unwrap() = None;
+}
 fn main() {
     tauri::Builder::default()
         .manage(App::default())
@@ -156,7 +203,10 @@ fn main() {
             connect,
             input,
             resize,
-            disconnect
+            disconnect,
+            sign_in,
+            account_status,
+            sign_out
         ])
         .run(tauri::generate_context!())
         .expect("Cannot launch Harbor SSH");

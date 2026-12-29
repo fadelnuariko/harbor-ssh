@@ -12,7 +12,11 @@
     <input id="search" type="search" placeholder="Search hosts or tags" aria-label="Search hosts">
     <header class="flex items-center justify-between"><small>Personal hosts</small><button id="add" class="primary">+ Add</button></header>
     <div id="hosts" class="overflow-y-auto flex-1"></div>
-    <p class="text-xs">Local vault · Unlocked</p>
+    <div class="grid gap-2">
+      <p class="text-xs">Local vault · Unlocked</p>
+      <p id="who" class="text-xs wrap-anywhere"></p>
+      <button id="signin">Sign in to team account</button><button id="signout" hidden>Sign out</button>
+    </div>
   </aside>
   <main class="flex flex-col min-w-0 flex-1">
     <nav id="tabs" class="flex overflow-x-auto shrink-0" aria-label="Sessions"></nav>
@@ -33,6 +37,17 @@
       <p>First time? This password creates your local vault. Keep it safe — it cannot be recovered.</p>
       <label>Vault password<input id="password" type="password" required autofocus autocomplete="off"></label>
       <p role="alert"></p><button class="primary">Unlock or create vault</button>
+    </form>
+  </dialog>
+  <dialog id="portal">
+    <form id="login" class="grid gap-3">
+      <h2>Sign in to team account</h2>
+      <p>Optional. Use your account portal password, not your vault password. Saved hosts and credentials stay on this device.</p>
+      <label>Server<input id="server" type="url" required spellcheck="false" value="https://terminal.fadelnuariko.web.id"></label>
+      <label>Email<input id="email" type="email" required autocomplete="off"></label>
+      <label>Account password<input id="accountPassword" type="password" required autocomplete="off"></label>
+      <p role="alert"></p>
+      <div class="flex justify-end gap-2"><button id="later" type="button">Cancel</button><button class="primary">Sign in</button></div>
     </form>
   </dialog>
   <dialog id="editor">

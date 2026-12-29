@@ -46,6 +46,7 @@ npm --prefix client/ui test
 python3 tests/schema.py
 cargo build --locked -p sync-server
 python3 sync-server/tests/accounts.py target/debug/sync-server
+python3 tests/account.py
 uv run --with playwright python sync-server/tests/ui.py target/debug/sync-server
 uv run --with bcrypt --with asyncssh==2.25.0 python tests/loopback.py
 uv run --with asyncssh==2.25.0 python tests/native.py
@@ -54,6 +55,7 @@ uv run --with asyncssh==2.25.0 python tests/native.py
 - `cargo test` melewati `loopback` secara sengaja; skrip Python menjalankannya terhadap server SSH sementara, tanpa menyalakan sshd sistem. Mencakup password, private key terenkripsi, PTY, resize dan Unicode.
 - `tests/schema.py` hanya memeriksa struktur draf SQL tim. Lulus bukan bukti fitur sync sudah ada.
 - `accounts.py` menguji setup, otorisasi, undangan, penangguhan, token, ganti password, restart dan pemeriksaan sederhana terhadap data yang tersimpan. `ui.py` membuka Chrome headless dengan backend lokal asli.
+- `tests/account.py` menyalakan portal akun sementara di loopback lalu menjalankan tes Rust `account::tests::live`: login desktop berhasil, password salah, server tak terjangkau dan token yang ditolak. Jalur TLS diuji terpisah terhadap server HTTPS nyata dengan `TEST_TLS_URL=https://<server> cargo test --locked -p client account::tests::tls -- --ignored --exact`; tes ini mengirim satu percobaan login yang sengaja salah. Form login di UI desktop belum punya tes otomatis.
 - `native.py` khusus macOS dengan sesi GUI. Skrip membuat salinan terinstrumentasi, app ID dan vault sementara. `native.ts` menguji alur login gagal/berhasil, pin, input-output, resize, dua tab, disconnect, reconnect dan buka ulang. Instrumentasi tidak disertakan pada aplikasi rilis.
 - Uji manual tersisa: verifikasi pin melalui admin host uji, `tty`, `stty size`, clipboard, dua tab, `vim`, putus jaringan kemudian reconnect, dan beban output panjang. Catat memori proses WebKit juga. Jangan gunakan credential produksi.
 

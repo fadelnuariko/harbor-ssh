@@ -79,6 +79,56 @@ $('#unlock').onsubmit = async event => {
   finally { submit.disabled = false }
 }
 
+type Profile = { email: string; name: string; role: string; organization: string }
+const portal = $<HTMLDialogElement>('#portal')
+let signedIn = false
+function account(profile: Profile | null, note = 'Not signed in to a team account') {
+  signedIn = !!profile
+  $('#who').textContent = profile ? `${profile.name} · ${profile.role} · ${profile.organization}` : note
+  $('#who').title = profile?.email ?? ''
+  $('#signin').hidden = signedIn
+  $('#signout').hidden = !signedIn
+}
+account(null)
+$('#signin').onclick = () => {
+  $('#portal [role=alert]').textContent = ''
+  field('server').value = localStorage.getItem('server') ?? field('server').defaultValue
+  field('email').value = localStorage.getItem('email') ?? ''
+  portal.showModal()
+}
+$('#later').onclick = () => portal.close()
+portal.onclose = () => { field('accountPassword').value = '' }
+$('#login').onsubmit = async event => {
+  event.preventDefault()
+  const buttons = portal.querySelectorAll('button')
+  buttons.forEach(b => b.disabled = true)
+  portal.oncancel = e => e.preventDefault()
+  const server = field('server').value.trim()
+  const email = field('email').value.trim()
+  try {
+    account(await invoke<Profile>('sign_in', { server, email, password: field('accountPassword').value }))
+    localStorage.setItem('server', server)
+    localStorage.setItem('email', email)
+    portal.close()
+  } catch (error) { $('#portal [role=alert]').textContent = String(error) }
+  finally {
+    buttons.forEach(b => b.disabled = false)
+    portal.oncancel = null
+  }
+}
+$('#signout').onclick = async () => {
+  await invoke('sign_out')
+  account(null)
+}
+// A failed check (offline, server down) keeps the session; only a server rejection ends it.
+setInterval(async () => {
+  if (!signedIn) return
+  try {
+    const profile = await invoke<Profile | null>('account_status')
+    if (signedIn) account(profile, 'Session expired. Sign in again.')
+  } catch {}
+}, 300000)
+
 let editing: Host | undefined
 const kind = $<HTMLSelectElement>('#kind')
 function credentials() {

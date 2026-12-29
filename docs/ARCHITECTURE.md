@@ -1,20 +1,22 @@
 # Arsitektur saat ini
 
 ```text
-Desktop macOS                                   Server Ubuntu (target)
+Desktop macOS / Ubuntu / Windows                Server Ubuntu
 TypeScript + xterm.js                            Browser admin / anggota
         │ Tauri IPC + Channel                            │ HTTPS
         ▼                                                ▼
 client/src/main.rs                               Nginx atau Caddy
   ├─ vault.rs → personal.sqlite                           │ loopback :8787
-  └─ ssh.rs → russh → host SSH                   Axum → SQLx → accounts.sqlite
+  ├─ ssh.rs → russh → host SSH                   Axum → SQLx → accounts.sqlite
+  └─ account.rs → HTTPS → /api/login, /api/me ───────────┘
 ```
 
-Tidak ada koneksi desktop–portal dalam rilis ini. SSH berlangsung langsung dari perangkat ke host, bukan melalui API. Menjadi owner portal tidak memberikan akses ke vault personal. Peran aplikasi bukan akun OS.
+Desktop dapat login ke portal, tetapi hanya untuk menampilkan identitas: belum ada data yang disinkronkan atau dibagikan. SSH berlangsung langsung dari perangkat ke host, bukan melalui API. Menjadi owner portal tidak memberikan akses ke vault personal. Peran aplikasi bukan akun OS.
 
 ## Desktop
 
 - `client/src/main.rs` menangani `unlock`, `list_hosts`, `save_host`, `delete_host`, `connect`, `input`, `resize`, `disconnect`. Satu UUID per sesi, antrean input terbatas per tab, keluaran byte dikirim sebagai base64 melalui Channel. Base64 hanya format transport, bukan enkripsi.
+- `client/src/account.rs` menangani `sign_in`, `account_status`, `sign_out` lewat `ureq` dengan rustls (provider ring, root WebPKI bawaan, bukan trust store sistem). Hanya `https://` yang diterima, kecuali `http://127.0.0.1` dan `http://localhost` untuk pengembangan; redirect tidak diikuti. Login bersifat opsional dan terpisah dari unlock: tidak ada credential SSH atau isi vault yang dikirim, dan kegagalan API tidak memengaruhi vault. Token hanya berada di memori proses Rust; UI menerima profil saja, dan alamat server serta email terakhir disimpan di `localStorage`. Menutup aplikasi berarti login kembali. UI memeriksa sesi tiap 5 menit: penolakan server (`401`) mengakhiri sesi lokal, gangguan jaringan tidak. `sign_out` hanya melupakan token di perangkat ini karena `/api/logout` mengakhiri semua sesi akun. JWT server berlaku 1 jam tanpa refresh token, jadi sesi desktop berakhir paling lama 1 jam setelah login.
 - `client/src/ssh.rs` memeriksa fingerprint SHA-256 sebelum autentikasi. Host baru memicu `TRUST:`; pengguna harus memverifikasi fingerprint di luar aplikasi. Perubahan pin ditolak. Belum ada UI reset pin. Timeout pembukaan 20 detik dan penulisan 15 detik; keepalive 30 detik. PTY `xterm-256color`. Tidak ada keyboard-interactive/MFA.
 - `client/src/vault.rs` memakai rusqlite. `client/schema.sql`: satu baris `vault` dengan id 1, salt 16 byte, nonce acak 12 byte tiap tulis, ciphertext bertag. Argon2id v19 (19456 KiB, 2 iterasi, 1 lane) menghasilkan kunci AES-256-GCM; AAD `harbor-ssh/v1`. Snapshot JSON memuat metadata host, credential dan pin host:port. Transaksi tulis `IMMEDIATE`; biaya pembacaan bertambah seiring ukuran vault. Daftar host yang dikirim ke UI tidak menyertakan secret.
 - Masukkan ulang credential bila host, port, username atau metode autentikasi berubah. Perubahan label/tag boleh mempertahankan credential. Setelah unlock, metadata tersedia untuk pencarian di memori. Keluar dari aplikasi untuk mengunci kembali. Tidak ada jaminan penghapusan memori WebView, perlindungan rollback file, atau perlindungan perangkat yang telah dikuasai pihak lain.

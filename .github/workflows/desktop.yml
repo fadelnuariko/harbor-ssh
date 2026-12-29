@@ -18,6 +18,7 @@ jobs:
       - run: npm --prefix client/ui ci
       - run: python3 tests/deb.py
       - run: cargo test --locked -p client
+      - run: python3 tests/account.py
       - run: cd target && sha256sum harbor-ssh_*.deb | tee harbor-ssh-deb.sha256
       - uses: actions/upload-artifact@v7
         with:
@@ -57,6 +58,7 @@ jobs:
       - run: npm --prefix client/ui run build
       - run: cargo build --locked --release -p client
       - run: cargo test --locked -p client
+      - run: python tests/account.py
       - run: |
           New-Item -ItemType Directory target/windows | Out-Null
           Copy-Item target/release/client.exe "target/windows/Harbor SSH.exe"
@@ -84,6 +86,7 @@ jobs:
       - run: npm --prefix client/ui ci
       - run: python3 tests/package.py
       - run: cargo test --locked -p client
+      - run: python3 tests/account.py
       - uses: actions/upload-artifact@v7
         with:
           name: harbor-ssh-macos-arm64
