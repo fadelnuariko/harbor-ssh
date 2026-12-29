@@ -62,9 +62,11 @@ const values = id => Object.fromEntries(new FormData($(id)));
 $("auth").onsubmit = event => {
   event.preventDefault();
   return run(async () => {
+    const created = mode !== "login";
     token = (await api(mode, values("auth"))).token;
     try { me = await api("me"); } catch (error) { token = ""; throw error; }
     $("auth").reset();
+    $("origin").textContent = location.origin;
     $("access").hidden = true;
     $("dashboard").hidden = $("logout").hidden = false;
     $("organization").textContent = me.organization;
@@ -72,6 +74,7 @@ $("auth").onsubmit = event => {
     $("identity").textContent = `${me.email} · ${roles[me.role]}`;
     $("management").hidden = !["admin", "owner"].includes(me.role);
     if (!$("management").hidden) await refresh();
+    if (created) return "Akun berhasil dibuat dan Anda sudah masuk.";
   });
 };
 
@@ -84,6 +87,7 @@ function signOut() {
   $("servers").replaceChildren();
   $("invite").reset();
   $("password").reset();
+  $("security").open = false;
   for (const id of ["person", "identity", "organization"]) $(id).textContent = "";
   showAuth("login");
 }

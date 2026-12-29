@@ -55,13 +55,19 @@
       </section>
     </div>
     <section>
-      <h2>Ubah kata sandi</h2>
-      <p>Setelah perubahan disimpan, Anda perlu masuk kembali.</p>
-      <form id="password" method="post">
-        <label>Kata sandi saat ini<input type="password" name="password" autocomplete="current-password" required></label>
-        <label>Kata sandi baru<input type="password" name="new_password" autocomplete="new-password" minlength="12" placeholder="Minimal 12 karakter" required></label>
-        <button>Simpan perubahan</button>
-      </form>
+      <h2>Akun Anda sudah aktif</h2>
+      <p>Tidak ada lagi yang perlu diisi di halaman ini. Buka aplikasi desktop Harbor SSH, pilih “Sign in to team account”, lalu masuk dengan alamat server <strong id="origin"></strong> serta email dan kata sandi akun ini. Server yang dibagikan kepada Anda muncul di aplikasi desktop, bukan di halaman ini.</p>
+    </section>
+    <section>
+      <details id="security">
+        <summary>Ubah kata sandi (tidak wajib)</summary>
+        <p>Isi hanya bila ingin mengganti kata sandi. Setelah perubahan disimpan, Anda perlu masuk kembali.</p>
+        <form id="password" method="post">
+          <label>Kata sandi saat ini<input type="password" name="password" autocomplete="current-password" required></label>
+          <label>Kata sandi baru<input type="password" name="new_password" autocomplete="new-password" minlength="12" placeholder="Minimal 12 karakter" required></label>
+          <button>Simpan perubahan</button>
+        </form>
+      </details>
     </section>
   </div>
 </main>
