@@ -1,0 +1,7 @@
+/target/
+/client/gen/
+node_modules/
+dist/
+*.sqlite*
+.DS_Store
+*.log

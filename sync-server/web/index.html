@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Harbor SSH · Kelola akun</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+<header><strong><span aria-hidden="true">&gt;_</span> Harbor SSH</strong><button class="quiet" id="logout" hidden>Keluar</button></header>
+<main>
+  <noscript>Aktifkan JavaScript untuk mengelola akun.</noscript>
+  <div id="notice" role="status">Memuat…</div>
+  <button id="retry" hidden>Coba lagi</button>
+  <section id="access" hidden>
+    <small>Portal akun</small>
+    <h1 id="title"></h1>
+    <p id="hint"></p>
+    <form id="auth" method="post">
+      <label id="codeRow"><span id="codeLabel"></span><input id="code" name="code" autocomplete="off" spellcheck="false" required></label>
+      <label id="orgRow">Organisasi<input id="org" name="organization" autocomplete="organization" required></label>
+      <label id="nameRow">Nama lengkap<input id="name" name="name" autocomplete="name" required></label>
+      <label>Email<input type="email" name="email" autocomplete="username" required></label>
+      <label>Kata sandi<input id="secret" name="password" type="password" required></label>
+      <button id="submitAuth"></button>
+    </form>
+    <button id="switchMode" class="quiet"></button>
+  </section>
+  <div id="dashboard" hidden>
+    <small id="organization"></small>
+    <h1 id="person"></h1>
+    <p id="identity"></p>
+    <div id="management" hidden>
+      <section>
+        <div class="row"><h2>Anggota tim</h2><button id="refresh" class="quiet">Muat ulang</button></div>
+        <div id="members"></div>
+      </section>
+      <section>
+        <h2>Undangan</h2>
+        <form id="invite" method="post">
+          <label>Email anggota baru<input name="email" type="email" required></label>
+          <button>Buat tautan</button>
+        </form>
+        <div id="share" hidden>
+          <label>Salin dan kirim secara pribadi. Tautan hanya ditampilkan sekali.<input id="link" readonly></label>
+          <button id="copy" class="quiet">Salin tautan</button>
+        </div>
+        <div id="invites"></div>
+      </section>
+    </div>
+    <section>
+      <h2>Ubah kata sandi</h2>
+      <p>Setelah perubahan disimpan, Anda perlu masuk kembali.</p>
+      <form id="password" method="post">
+        <label>Kata sandi saat ini<input type="password" name="password" autocomplete="current-password" required></label>
+        <label>Kata sandi baru<input type="password" name="new_password" autocomplete="new-password" minlength="12" placeholder="Minimal 12 karakter" required></label>
+        <button>Simpan perubahan</button>
+      </form>
+    </section>
+  </div>
+</main>
+</body>
+</html>

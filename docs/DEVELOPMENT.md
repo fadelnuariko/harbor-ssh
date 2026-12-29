@@ -1,0 +1,63 @@
+# Build, tes dan rilis lokal
+
+Semua perintah berawal dari root workspace. Gunakan Rust stable via rustup, Cargo dan toolchain C. Jika perlu `export PATH="$HOME/.cargo/bin:$PATH"`. Jangan menghapus lockfile. Build web admin tidak memerlukan npm; build desktop memerlukannya.
+
+## Portal akun lokal
+
+Gunakan Bash atau Zsh. Contoh berikut membuat database di direktori sementara yang baru dan menampilkan hanya kode setup lokal. Simpan jalur direktori bila ingin memeriksa hasil tes. Jangan gunakan secret ini untuk server produksi.
+
+```bash
+cargo build --locked -p sync-server
+(
+  set -eu
+  bin="$PWD/target/debug/sync-server"
+  data=$(mktemp -d)
+  cd "$data"
+  export HARBOR_PORT=8787
+  export HARBOR_JWT=$(openssl rand -hex 32)
+  export HARBOR_SETUP=$(openssl rand -hex 32)
+  printf 'Data uji: %s\nKode setup lokal: %s\n' "$data" "$HARBOR_SETUP"
+  "$bin"
+)
+```
+
+Buka `http://127.0.0.1:8787/`. Buat owner uji, undang akun kedua, buka link di jendela privat. Keluar dengan Ctrl+C. Menjalankan ulang contoh menghasilkan instalasi baru. API hanya bind ke loopback. `HARBOR_JWT` wajib stabil untuk mempertahankan sesi lintas restart; `HARBOR_SETUP` wajib sebelum organisasi ada. Keduanya harus berbeda dan masing-masing minimal 32 byte. SQLite dibuat relatif terhadap working directory proses, bukan lokasi binary. Jika muncul setup lagi setelah restart, periksa direktori dan izin sebelum membuat akun baru.
+
+## Desktop macOS
+
+Siapkan Xcode Command Line Tools, Rust, Node.js 22.12+ dan npm. Gunakan [prasyarat Tauri v2](https://v2.tauri.app/start/prerequisites/). Build awal perlu internet untuk dependency.
+
+```bash
+npm --prefix client/ui ci
+npm --prefix client/ui run build
+cargo run --locked -p client
+```
+
+Frontend dibaca dari `client/ui/dist`, bukan server dev. Build ulang frontend setiap selesai mengubah TS/CSS. Jika `generate_context!` gagal menemukan aset, cek langkah npm dan `client/icons/icon.png`.
+
+## Tes yang dapat diulang
+
+Gunakan Python 3.11+, `uv` dan Chrome untuk tes browser. Semua tes berikut menggunakan fixture lokal. Jalankan build desktop di atas dahulu untuk tes workspace.
+
+```bash
+cargo fmt --all --check
+cargo test --locked --workspace
+npm --prefix client/ui test
+python3 tests/schema.py
+cargo build --locked -p sync-server
+python3 sync-server/tests/accounts.py target/debug/sync-server
+uv run --with playwright python sync-server/tests/ui.py target/debug/sync-server
+uv run --with bcrypt --with asyncssh==2.25.0 python tests/loopback.py
+uv run --with asyncssh==2.25.0 python tests/native.py
+```
+
+- `cargo test` melewati `loopback` secara sengaja; skrip Python menjalankannya terhadap server SSH sementara, tanpa menyalakan sshd sistem. Mencakup password, private key terenkripsi, PTY, resize dan Unicode.
+- `tests/schema.py` hanya memeriksa struktur draf SQL tim. Lulus bukan bukti fitur sync sudah ada.
+- `accounts.py` menguji setup, otorisasi, undangan, penangguhan, token, ganti password, restart dan pemeriksaan sederhana terhadap data yang tersimpan. `ui.py` membuka Chrome headless dengan backend lokal asli.
+- `native.py` khusus macOS dengan sesi GUI. Skrip membuat salinan terinstrumentasi, app ID dan vault sementara. `native.ts` menguji alur login gagal/berhasil, pin, input-output, resize, dua tab, disconnect, reconnect dan buka ulang. Instrumentasi tidak disertakan pada aplikasi rilis.
+- Uji manual tersisa: verifikasi pin melalui admin host uji, `tty`, `stty size`, clipboard, dua tab, `vim`, putus jaringan kemudian reconnect, dan beban output panjang. Catat memori proses WebKit juga. Jangan gunakan credential produksi.
+
+## Packaging
+
+- macOS: `python3 tests/package.py` lalu `open "target/release/Harbor SSH.app"`. Arsip berada di `target/Harbor-SSH-macOS-arm64.zip`. Script memberi nama ARM64; gunakan Mac Apple Silicon. Tidak dinotariskan, jangan menonaktifkan Gatekeeper.
+- Server native: `cargo build --locked --release -p sync-server`. Untuk cross-build Mac: `bash sync-server/deploy/cross.sh` dengan rustup dan uv. Output `target/<arsitektur>-unknown-linux-musl/release/sync-server`. Script **tidak** membuat arsip deployment. Untuk rilis baru, salin kedua binary sebagai `sync-server-x86_64` dan `sync-server-aarch64` ke folder `harbor-accounts/` dengan `deploy/{install.sh,harbor-accounts.service,terminal.nginx,Caddyfile}`, `tests/accounts.py` dan `README.md` dari crate server. Buat ulang `SHA256SUMS` dari file tersebut sebelum mengarsipkan. Uji pada Ubuntu staging sebelum dipublikasikan.

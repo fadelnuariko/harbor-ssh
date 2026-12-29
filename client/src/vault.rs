@@ -1,0 +1,361 @@
+use aes_gcm::{
+    aead::{rand_core::RngCore, Aead, OsRng, Payload},
+    Aes256Gcm, KeyInit, Nonce,
+};
+use argon2::Argon2;
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use zeroize::Zeroizing;
+
+pub struct Vault {
+    db: Connection,
+    key: Zeroizing<[u8; 32]>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct State {
+    hosts: Vec<Record>,
+    pins: Vec<Pin>,
+}
+#[derive(Serialize, Deserialize)]
+struct Pin {
+    host: String,
+    port: u16,
+    fingerprint: String,
+}
+impl State {
+    fn fingerprint(&self, host: &str, port: u16) -> Option<&str> {
+        self.pins
+            .iter()
+            .find(|p| p.host == host && p.port == port)
+            .map(|p| p.fingerprint.as_str())
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Host {
+    pub id: String,
+    pub label: String,
+    pub host: String,
+    pub username: String,
+    pub kind: String,
+    pub tags: String,
+    pub port: u16,
+}
+#[derive(Serialize, Deserialize, zeroize::ZeroizeOnDrop)]
+struct Record {
+    #[zeroize(skip)]
+    entry: Host,
+    secret: String,
+    passphrase: String,
+}
+
+const FORMAT: &[u8] = b"harbor-ssh/v1";
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+fn random<const N: usize>() -> Result<[u8; N], String> {
+    let mut buf = [0; N];
+    OsRng.try_fill_bytes(&mut buf).map_err(err)?;
+    Ok(buf)
+}
+
+impl Vault {
+    pub fn open(path: &Path, password: &str) -> Result<Self, String> {
+        if password.is_empty() {
+            return Err("Vault password required".into());
+        }
+        let db = Connection::open(path).map_err(err)?;
+        let tx = Transaction::new_unchecked(&db, TransactionBehavior::Immediate).map_err(err)?;
+        let fresh: bool = tx
+            .query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
+                r.get(0)
+            })
+            .map_err(err)?;
+        let salt: [u8; 16] = if fresh {
+            random()?
+        } else {
+            tx.query_row("SELECT salt FROM vault WHERE id=1", [], |r| r.get(0))
+                .map_err(err)?
+        };
+        let mut key = Zeroizing::new([0u8; 32]);
+        // v1 uses Argon2id v19, 19456 KiB, 2 iterations, 1 lane.
+        Argon2::default()
+            .hash_password_into(password.as_bytes(), &salt, &mut *key)
+            .map_err(err)?;
+        if fresh {
+            tx.execute_batch(include_str!("../schema.sql"))
+                .map_err(err)?;
+            let (nonce, bytes) = Self::seal(&key, &State::default())?;
+            tx.execute(
+                "INSERT INTO vault(id,salt,nonce,ciphertext) VALUES(1,?,?,?)",
+                params![salt, nonce, bytes],
+            )
+            .map_err(err)?;
+        } else {
+            Self::load(&tx, &key)?;
+        }
+        tx.commit().map_err(err)?;
+        Ok(Self { db, key })
+    }
+    fn seal(key: &[u8; 32], state: &State) -> Result<([u8; 12], Vec<u8>), String> {
+        let nonce = random()?;
+        let data = Zeroizing::new(serde_json::to_vec(state).map_err(err)?);
+        let bytes = Aes256Gcm::new(key.into())
+            .encrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: &data,
+                    aad: FORMAT,
+                },
+            )
+            .map_err(|_| "Vault encryption failed")?;
+        Ok((nonce, bytes))
+    }
+    fn load(db: &Connection, key: &[u8; 32]) -> Result<State, String> {
+        let (nonce, bytes): ([u8; 12], Vec<u8>) = db
+            .query_row("SELECT nonce,ciphertext FROM vault WHERE id=1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .map_err(err)?;
+        let data = Zeroizing::new(
+            Aes256Gcm::new(key.into())
+                .decrypt(
+                    Nonce::from_slice(&nonce),
+                    Payload {
+                        msg: &bytes,
+                        aad: FORMAT,
+                    },
+                )
+                .map_err(|_| "Incorrect password or damaged vault")?,
+        );
+        serde_json::from_slice(&data).map_err(|_| "Invalid vault contents".into())
+    }
+
+    // Acquire the write lock before reading so separate windows cannot lose updates.
+    fn update(&self, edit: impl FnOnce(&mut State) -> Result<(), String>) -> Result<(), String> {
+        let tx =
+            Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(err)?;
+        let mut state = Self::load(&tx, &self.key)?;
+        edit(&mut state)?;
+        let (nonce, bytes) = Self::seal(&self.key, &state)?;
+        tx.execute(
+            "UPDATE vault SET nonce=?, ciphertext=? WHERE id=1",
+            params![nonce, bytes],
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)
+    }
+    pub fn list(&self) -> Result<Vec<Host>, String> {
+        Ok(Self::load(&self.db, &self.key)?
+            .hosts
+            .iter()
+            .map(|r| r.entry.clone())
+            .collect())
+    }
+    pub fn get(&self, id: &str) -> Result<(Host, String, String), String> {
+        let state = Self::load(&self.db, &self.key)?;
+        let r = state
+            .hosts
+            .iter()
+            .find(|r| r.entry.id == id)
+            .ok_or("Host not found")?;
+        Ok((r.entry.clone(), r.secret.clone(), r.passphrase.clone()))
+    }
+    pub fn save(&self, entry: Host, secret: String, passphrase: String) -> Result<(), String> {
+        if entry.port == 0
+            || entry.host.is_empty()
+            || entry
+                .host
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+            || entry.label.trim().is_empty()
+            || entry.username.trim().is_empty()
+            || entry.username.chars().any(char::is_control)
+        {
+            return Err("Invalid host, port, label or username".into());
+        }
+        let mut record = Record {
+            entry,
+            secret,
+            passphrase,
+        };
+        if !matches!(record.entry.kind.as_str(), "password" | "key") {
+            return Err("Invalid credential kind".into());
+        }
+        self.update(move |state| {
+            if record.entry.id.is_empty() {
+                if record.secret.is_empty() {
+                    return Err("Credential required".into());
+                }
+                record.entry.id = uuid::Uuid::new_v4().to_string();
+                state.hosts.push(record);
+            } else {
+                let old = state
+                    .hosts
+                    .iter_mut()
+                    .find(|r| r.entry.id == record.entry.id)
+                    .ok_or("Host not found")?;
+                if record.secret.is_empty() {
+                    if old.entry.host != record.entry.host
+                        || old.entry.port != record.entry.port
+                        || old.entry.username != record.entry.username
+                    {
+                        return Err(
+                            "Re-enter the credential when changing server, port or username".into(),
+                        );
+                    }
+                    if old.entry.kind != record.entry.kind {
+                        return Err("New credential required when changing kind".into());
+                    }
+                    std::mem::swap(&mut record.secret, &mut old.secret);
+                    std::mem::swap(&mut record.passphrase, &mut old.passphrase);
+                }
+                *old = record;
+            }
+            Ok(())
+        })
+    }
+    pub fn delete(&self, id: &str) -> Result<(), String> {
+        self.update(|state| {
+            let i = state
+                .hosts
+                .iter()
+                .position(|r| r.entry.id == id)
+                .ok_or("Host not found")?;
+            state.hosts.remove(i);
+            Ok(())
+        })
+    }
+
+    pub fn pin(&self, host: &str, port: u16) -> Result<Option<String>, String> {
+        Ok(Self::load(&self.db, &self.key)?
+            .fingerprint(host, port)
+            .map(str::to_owned))
+    }
+    pub fn remember(&self, host: &str, port: u16, fingerprint: &str) -> Result<(), String> {
+        if fingerprint.is_empty() {
+            return Err("Fingerprint required".into());
+        }
+        self.update(|state| {
+            match state.fingerprint(host, port) {
+                Some(old) if old != fingerprint => return Err("SSH host key mismatch".into()),
+                Some(_) => (),
+                None => state.pins.push(Pin {
+                    host: host.into(),
+                    port,
+                    fingerprint: fingerprint.into(),
+                }),
+            }
+            Ok(())
+        })
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn vault_password_unlock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.db");
+        let empty = Vault::open(&path, "").is_err();
+        let created = Vault::open(&path, "correct").is_ok();
+        let rejected = Vault::open(&path, "incorrect").is_err();
+        let unlocked = Vault::open(&path, "correct").is_ok();
+        assert!(empty && created && rejected && unlocked);
+    }
+
+    fn host() -> Host {
+        Host {
+            id: String::new(),
+            label: "private-label".into(),
+            host: "hidden.example".into(),
+            username: "private-user".into(),
+            kind: "key".into(),
+            tags: "private-tags".into(),
+            port: 2222,
+        }
+    }
+    #[test]
+    fn reject_retargeted_credentials() {
+        let d = tempfile::tempdir().unwrap();
+        let v = Vault::open(&d.path().join("test"), "test").unwrap();
+        v.save(host(), "original".into(), String::new()).unwrap();
+        let mut entry = v.list().unwrap().remove(0);
+        entry.host = "different.example".into();
+        assert!(v.save(entry, String::new(), String::new()).is_err());
+        let mut invalid = host();
+        invalid.port = 0;
+        assert!(v.save(invalid, "invalid".into(), String::new()).is_err());
+    }
+    #[test]
+    fn vault_encrypted_host_lifecycle() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.db");
+        let v = Vault::open(&path, "master-test-password").unwrap();
+        v.save(host(), "private-key".into(), "private-phrase".into())
+            .unwrap();
+        drop(v);
+        let bytes = std::fs::read(&path).unwrap();
+        for value in [
+            "private-label",
+            "hidden.example",
+            "private-user",
+            "private-tags",
+            "private-key",
+            "private-phrase",
+            "master-test-password",
+        ] {
+            assert!(!bytes.windows(value.len()).any(|w| w == value.as_bytes()));
+        }
+        let v = Vault::open(&path, "master-test-password").unwrap();
+        let mut entry = v.list().unwrap().pop().unwrap();
+        let id = entry.id.clone();
+        assert!(!id.is_empty());
+        entry.label = "edited".into();
+        v.save(entry.clone(), String::new(), "ignored".into())
+            .unwrap();
+        let (saved, s, p) = v.get(&id).unwrap();
+        assert_eq!(saved.label, "edited");
+        assert_eq!(s, "private-key");
+        assert_eq!(p, "private-phrase");
+        entry.kind = "password".into();
+        assert!(v.save(entry.clone(), String::new(), String::new()).is_err());
+        v.save(entry, "new-password".into(), String::new()).unwrap();
+        assert_eq!(v.get(&id).unwrap().1, "new-password");
+        v.delete(&id).unwrap();
+        assert!(v.get(&id).is_err());
+        assert!(v.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn vault_pins_are_authenticated_and_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.db");
+        let v = Vault::open(&path, "pw").unwrap();
+        let other = Vault::open(&path, "pw").unwrap();
+        let name = "pin-host.example";
+        let fp = "SHA256:known-key";
+        assert!(v.pin(name, 22).unwrap().is_none());
+        v.remember(name, 22, fp).unwrap();
+        other.remember(name, 22, fp).unwrap();
+        assert!(other.remember(name, 22, "different").is_err());
+        drop(v);
+        drop(other);
+        let v = Vault::open(&path, "pw").unwrap();
+        assert_eq!(v.pin(name, 22).unwrap().as_deref(), Some(fp));
+        assert!(v.pin(name, 23).unwrap().is_none());
+        let bytes = std::fs::read(&path).unwrap();
+        for value in [name, fp] {
+            assert!(!bytes.windows(value.len()).any(|w| w == value.as_bytes()));
+        }
+        v.db.execute(
+            "UPDATE vault SET ciphertext=zeroblob(length(ciphertext))",
+            [],
+        )
+        .unwrap();
+        assert!(v.pin(name, 22).is_err());
+        assert!(v.remember(name, 22, "different").is_err());
+        assert!(Vault::open(&path, "pw").is_err());
+    }
+}

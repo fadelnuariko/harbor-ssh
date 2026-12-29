@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Harbor SSH</title>
+  <script type="module" src="/src/main.ts"></script>
+</head>
+<body class="flex h-screen overflow-hidden">
+  <aside class="flex flex-col w-64 shrink-0 p-4 gap-4">
+    <h1 class="flex items-center gap-2"><span class="logo">&gt;_</span> Harbor <small>SSH</small></h1>
+    <input id="search" type="search" placeholder="Search hosts or tags" aria-label="Search hosts">
+    <header class="flex items-center justify-between"><small>Personal hosts</small><button id="add" class="primary">+ Add</button></header>
+    <div id="hosts" class="overflow-y-auto flex-1"></div>
+    <p class="text-xs">Local vault · Unlocked</p>
+  </aside>
+  <main class="flex flex-col min-w-0 flex-1">
+    <nav id="tabs" class="flex overflow-x-auto shrink-0" aria-label="Sessions"></nav>
+    <section id="empty" class="m-auto text-center">
+      <span class="logo text-2xl">&gt;_</span><h2 class="mt-4">Open a terminal</h2>
+      <p class="mt-2">Choose a host on the left to connect.</p>
+      <button id="first" class="mt-5 primary">+ Add host</button>
+    </section>
+    <div id="panes" class="relative min-h-0 flex-1 empty:hidden"></div>
+    <footer hidden class="flex gap-1 items-center px-3 py-1">
+      <output class="flex-1 truncate" id="status"></output>
+      <button id="copy">Copy</button><button id="paste">Paste</button><button id="reconnect" hidden>Reconnect</button><button id="disconnect">Disconnect</button>
+    </footer>
+  </main>
+  <dialog id="vault">
+    <form id="unlock" class="grid gap-4">
+      <h1><span class="logo">&gt;_</span> Harbor SSH</h1><h2>Unlock personal vault</h2>
+      <p>First time? This password creates your local vault. Keep it safe — it cannot be recovered.</p>
+      <label>Vault password<input id="password" type="password" required autofocus autocomplete="off"></label>
+      <p role="alert"></p><button class="primary">Unlock or create vault</button>
+    </form>
+  </dialog>
+  <dialog id="editor">
+    <form id="save" class="grid gap-3" autocomplete="off">
+      <h2></h2>
+      <label>Label<input id="label" required pattern=".*\S.*" autofocus placeholder="Production"></label>
+      <div class="grid grid-cols-[1fr_5rem] gap-3">
+        <label>Hostname or IP<input id="host" required pattern="\S+" placeholder="ssh.example.org"></label>
+        <label>Port<input type="number" min="1" max="65535" id="port" required></label>
+      </div>
+      <div class="grid grid-cols-2 gap-3">
+        <label>Username<input id="username" required pattern=".*\S.*"></label>
+        <label>Authentication<select id="kind"><option value="password">Password</option><option value="key">Private key</option></select></label>
+      </div>
+      <label id="pwLabel">Password<input type="password" id="secret"></label>
+      <div id="keyFields"><label>Private key<textarea id="key" rows="4" spellcheck="false" placeholder="Paste private key here"></textarea></label>
+      <label>Passphrase (optional)<input id="passphrase" type="password"></label></div>
+      <p id="keep">Leave the secret blank to retain saved credentials.</p>
+      <label>Tags<input id="tags" placeholder="web, staging"></label>
+      <p role="alert"></p>
+      <div class="flex gap-2"><button id="delete" type="button" class="danger">Delete</button><button class="ml-auto" id="cancel" type="button">Cancel</button><button class="primary">Save host</button></div>
+    </form>
+  </dialog>
+  <dialog id="question"><form method="dialog" class="grid gap-4"><h2></h2><p class="whitespace-pre-wrap wrap-anywhere"></p><div class="flex justify-end gap-2"><button autofocus value="no">Cancel</button><button value="yes"></button></div></form></dialog>
+</body>
+</html>

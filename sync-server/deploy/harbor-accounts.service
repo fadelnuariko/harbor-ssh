@@ -1,0 +1,28 @@
+[Unit]
+Description=Harbor SSH Account Management
+After=network.target
+
+[Service]
+User=harbor-accounts
+Group=harbor-accounts
+WorkingDirectory=/var/lib/harbor-accounts
+StateDirectory=harbor-accounts
+StateDirectoryMode=0700
+EnvironmentFile=/etc/harbor-accounts/secrets.env
+ExecStart=/usr/local/bin/harbor-accounts
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
