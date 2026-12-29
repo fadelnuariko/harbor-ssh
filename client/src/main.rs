@@ -1,3 +1,4 @@
+#![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 #[cfg(test)]
 mod loopback;
 mod ssh;

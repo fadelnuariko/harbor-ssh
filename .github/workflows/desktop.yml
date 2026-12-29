@@ -45,6 +45,34 @@ jobs:
           code=$?
           echo "exit code: $code"
           test "$code" -eq 124
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: npm --prefix client/ui ci
+      - run: npm --prefix client/ui run build
+      - run: cargo build --locked --release -p client
+      - run: cargo test --locked -p client
+      - run: |
+          New-Item -ItemType Directory target/windows | Out-Null
+          Copy-Item target/release/client.exe "target/windows/Harbor SSH.exe"
+          Compress-Archive -Path "target/windows/Harbor SSH.exe" -DestinationPath target/Harbor-SSH-windows-x64.zip
+          (Get-FileHash target/Harbor-SSH-windows-x64.zip -Algorithm SHA256).Hash
+      # Only proves the binary starts and stays up; it does not exercise the UI.
+      - run: |
+          $p = Start-Process "target/windows/Harbor SSH.exe" -PassThru
+          Start-Sleep -Seconds 15
+          if ($p.HasExited) { Write-Error "exited early with code $($p.ExitCode)"; exit 1 }
+          Stop-Process -Id $p.Id -Force
+      - uses: actions/upload-artifact@v7
+        with:
+          name: harbor-ssh-windows-x64
+          path: target/Harbor-SSH-windows-x64.zip
+          if-no-files-found: error
   macos:
     runs-on: macos-latest
     steps:
