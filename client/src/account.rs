@@ -109,7 +109,7 @@ fn send(
     let text = response
         .body_mut()
         .with_config()
-        .limit(65536)
+        .limit(4 << 20)
         .read_to_string()
         .map_err(|_| UNREACHABLE)?;
     Ok((status, Zeroizing::new(text)))
@@ -155,9 +155,97 @@ pub fn sign_in(server: &str, email: &str, password: &str) -> Result<Session, Str
     })
 }
 
+#[derive(Deserialize)]
+pub struct Member {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    pub role: String,
+    pub key: Option<String>,
+}
+#[derive(Deserialize)]
+pub struct Sender {
+    pub id: String,
+    pub name: String,
+}
+#[derive(Deserialize)]
+pub struct Incoming {
+    pub id: String,
+    pub version: i64,
+    pub sender: Sender,
+    pub key: String,
+    pub encapped: String,
+    pub sealed: String,
+}
+#[derive(Deserialize)]
+pub struct Granted {
+    pub id: String,
+}
+#[derive(Deserialize)]
+pub struct Access {
+    pub id: String,
+    pub version: i64,
+    pub accounts: Vec<Granted>,
+}
+#[derive(Serialize)]
+pub struct Grant {
+    pub account: String,
+    pub key: String,
+    pub encapped: String,
+    pub sealed: String,
+}
+
 impl Session {
     pub fn refresh(&self) -> Result<Option<Profile>, String> {
         me(&self.base, &self.token)
+    }
+    fn call(&self, path: &str, body: Option<serde_json::Value>) -> Result<(u16, String), String> {
+        let bytes = body.map(|b| b.to_string().into_bytes());
+        let (status, text) = send(&self.base, path, Some(&self.token), bytes.as_deref())?;
+        match status {
+            200 | 409 => Ok((status, text.to_string())),
+            401 => Err("Session expired. Sign in again.".into()),
+            403 => Err("Your account is not allowed to do this".into()),
+            _ => Err(format!("Account server error ({status})")),
+        }
+    }
+    fn list<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<Vec<T>, String> {
+        match self.call(path, None)? {
+            (200, text) => serde_json::from_str(&text).map_err(|_| UNEXPECTED.into()),
+            _ => Err(UNEXPECTED.into()),
+        }
+    }
+    // false means the server already holds a different key for this account.
+    pub fn publish(&self, key: &str, replace: bool) -> Result<bool, String> {
+        let body = serde_json::json!({"key":key,"replace":replace});
+        Ok(self.call("device", Some(body))?.0 == 200)
+    }
+    pub fn directory(&self) -> Result<Vec<Member>, String> {
+        self.list("devices")
+    }
+    pub fn incoming(&self) -> Result<Vec<Incoming>, String> {
+        self.list("shares")
+    }
+    pub fn access(&self) -> Result<Vec<Access>, String> {
+        self.list("access")
+    }
+    pub fn share(
+        &self,
+        id: &str,
+        base: i64,
+        label: &str,
+        key: &str,
+        grants: Vec<Grant>,
+    ) -> Result<(), String> {
+        let body = serde_json::json!({"id":id,"base":base,"label":label,"key":key,"grants":grants});
+        match self.call("share", Some(body))?.0 {
+            200 => Ok(()),
+            _ => Err("Accounts or their device keys changed. Reopen sharing and try again.".into()),
+        }
+    }
+    pub fn unshare(&self, id: &str) -> Result<(), String> {
+        self.call("unshare", Some(serde_json::json!({"id":id})))?;
+        Ok(())
     }
     pub fn same(&self, other: &Session) -> bool {
         *self.token == *other.token

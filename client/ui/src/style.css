@@ -25,6 +25,9 @@ dialog::backdrop {background:#080e17c9;backdrop-filter:blur(6px)}
 .row button:first-child {flex:1;min-width:0;text-align:left}
 .row span {display:block;overflow:hidden;text-overflow:ellipsis}
 .detail {font-size:12px;margin-top:3px}
+.pick {display:flex;gap:9px;align-items:flex-start}
+.pick input {width:auto;margin-top:3px}
+.pick span {display:block;margin-top:0;overflow-wrap:anywhere}
 .tab {flex:none;border-right:1px solid var(--line);border-top:2px solid transparent}
 .tab button:first-child {max-width:180px;overflow:hidden;text-overflow:ellipsis}
 .tab.active {background:#0b1017;border-top-color:var(--accent)}

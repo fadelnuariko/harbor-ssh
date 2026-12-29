@@ -6,6 +6,7 @@ use hpke::{
     Serializable,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 type Suite = X25519HkdfSha256;
@@ -54,6 +55,15 @@ pub struct Identity {
 fn key(encoded: &str) -> Result<Public, String> {
     let bytes = STANDARD.decode(encoded).map_err(|_| "Invalid device key")?;
     Public::from_bytes(&bytes).map_err(|_| "Invalid device key".into())
+}
+// Short form of a device key for comparing over a separate channel.
+pub fn fingerprint(encoded: &str) -> Result<String, String> {
+    let hash = Sha256::digest(key(encoded)?.to_bytes());
+    let groups: Vec<String> = hash[..16]
+        .chunks(2)
+        .map(|c| format!("{:02x}{:02x}", c[0], c[1]))
+        .collect();
+    Ok(groups.join(" "))
 }
 impl Identity {
     pub fn generate() -> Zeroizing<String> {
@@ -222,6 +232,12 @@ mod tests {
         let a = Identity::load(&encoded).unwrap();
         assert_eq!(a.public(), Identity::load(&encoded).unwrap().public());
         assert_eq!(STANDARD.decode(a.public()).unwrap().len(), 32);
+        let print = fingerprint(&a.public()).unwrap();
+        assert_eq!(print.len(), 39);
+        assert_eq!(print, fingerprint(&a.public()).unwrap());
+        let b = Identity::load(&Identity::generate()).unwrap();
+        assert_ne!(print, fingerprint(&b.public()).unwrap());
+        assert!(fingerprint("?").is_err());
         assert!(Identity::load("").is_err());
         assert!(Identity::load("not base64").is_err());
         assert!(Identity::load(&STANDARD.encode([1u8; 31])).is_err());

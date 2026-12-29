@@ -47,6 +47,23 @@ pub struct Host {
     pub tags: String,
     pub port: u16,
 }
+impl Host {
+    fn target(&self) -> bool {
+        self.port != 0
+            && !self.host.is_empty()
+            && !self
+                .host
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+            && !self.label.trim().is_empty()
+            && !self.username.trim().is_empty()
+            && !self.username.chars().any(char::is_control)
+    }
+    // Applied to records received from other accounts before they are shown or dialled.
+    pub fn valid(&self) -> bool {
+        self.target() && matches!(self.kind.as_str(), "password" | "key")
+    }
+}
 #[derive(Serialize, Deserialize, zeroize::ZeroizeOnDrop)]
 struct Record {
     #[zeroize(skip)]
@@ -168,16 +185,7 @@ impl Vault {
         Ok((r.entry.clone(), r.secret.clone(), r.passphrase.clone()))
     }
     pub fn save(&self, entry: Host, secret: String, passphrase: String) -> Result<(), String> {
-        if entry.port == 0
-            || entry.host.is_empty()
-            || entry
-                .host
-                .chars()
-                .any(|c| c.is_control() || c.is_whitespace())
-            || entry.label.trim().is_empty()
-            || entry.username.trim().is_empty()
-            || entry.username.chars().any(char::is_control)
-        {
+        if !entry.target() {
             return Err("Invalid host, port, label or username".into());
         }
         let mut record = Record {
@@ -257,7 +265,6 @@ impl Vault {
     }
 
     // The device's private sharing key. Created once; it never leaves the encrypted snapshot.
-    #[allow(dead_code)]
     pub fn identity(
         &self,
         fresh: impl FnOnce() -> Zeroizing<String>,

@@ -20,14 +20,15 @@ Tahap 1 sengaja lebih kecil daripada rancangan tim di bawah. Tidak ada kunci tim
 4. **Label terlihat oleh server.** Panel web perlu menampilkan “server mana untuk akun mana”, sehingga label tampilan disimpan tanpa enkripsi. Beri nama yang tidak membocorkan hal sensitif.
 5. **Otorisasi.** Server menegakkan: hanya pemilik dan admin yang dapat membuat, mengubah atau mencabut bagian; setiap akun hanya dapat mengambil ciphertext miliknya sendiri; akun nonaktif tidak mendapat apa pun dan bagiannya dihapus. Penulisan membawa versi dasar; ketidakcocokan menghasilkan HTTP 409.
 6. **Panel web.** Hanya menampilkan tabel server → akun dan tombol cabut. Panel tidak dapat membuat bagian karena tidak boleh melihat credential.
-7. **Di perangkat penerima.** Server bersama tampil di daftar terpisah, disimpan terpisah dari data `personal.sqlite`, dan dibuka hanya setelah segel serta konteksnya terverifikasi. Vault personal tetap berfungsi tanpa akun dan tanpa jaringan.
+7. **Di perangkat penerima.** Server bersama tampil di daftar terpisah, tidak ditulis ke `personal.sqlite`, dan ditampilkan hanya setelah segel serta konteksnya terverifikasi; record yang gagal diverifikasi disembunyikan dan dihitung. Vault personal tetap berfungsi tanpa akun dan tanpa jaringan.
 
 ### Batas tahap 1 yang harus diketahui
 
 - **Kepercayaan pada direktori kunci.** Kunci publik penerima dan pengirim diambil dari server. Server yang jahat atau diretas dapat menukar kunci dan membaca bagian berikutnya. Aplikasi menampilkan fingerprint kunci agar dapat dicocokkan lewat kanal lain; verifikasi ini belum dipaksakan.
 - **Pencabutan.** Mencabut menghapus ciphertext di server dan dari daftar penerima saat perangkatnya tersambung lagi. Itu bukan jaminan salinan lama terhapus. Ganti password/authorized key di server tujuan.
 - **Tidak ada kerahasiaan ke depan.** Bila kunci privat perangkat bocor, ciphertext lama yang pernah direkam dapat dibuka.
-- **Server dapat menahan atau memutar ulang.** Server dapat menyembunyikan pembaruan atau menyajikan versi lama. Klien mengingat versi tertinggi yang pernah dilihat dan menolak versi yang lebih rendah.
+- **Server dapat menahan atau memutar ulang.** Server dapat menyembunyikan pembaruan atau menyajikan kembali versi lama yang pernah sah untuk penerima yang sama. Klien belum mendeteksi hal ini.
+- **Tidak tersimpan di perangkat penerima.** Server bersama hanya ada di memori selama masuk ke akun; tanpa jaringan atau setelah sesi berakhir, daftar itu kosong. Host key server tetap disematkan di vault personal.
 - **Satu perangkat per akun.** Perangkat kedua belum didukung.
 
 ## Rancangan lanjutan (belum dibangun)

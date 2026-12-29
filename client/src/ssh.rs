@@ -13,7 +13,7 @@ fn reject_unknown_and_changed() {
     assert!(check(Some("b"), "a", "a").is_err());
     assert!(check(None, "a", "a").is_ok());
 }
-use crate::Store;
+use crate::{vault::Host, Store};
 use russh::{client, keys::*, Channel, ChannelMsg, Disconnect};
 use std::sync::{Arc, Mutex};
 use tokio::{
@@ -61,6 +61,11 @@ async fn ack(c: &mut Channel<client::Msg>) -> Result<(), String> {
         _ => Err("Server rejected PTY or interactive shell".into()),
     }
 }
+pub struct Login {
+    pub host: Host,
+    pub secret: Zeroizing<String>,
+    pub phrase: Zeroizing<String>,
+}
 pub async fn open(
     store: Store,
     id: &str,
@@ -68,14 +73,37 @@ pub async fn open(
     cols: u32,
     rows: u32,
 ) -> Result<Live, String> {
+    let login = {
+        let guard = store.lock().unwrap();
+        let (host, secret, phrase) = guard.as_ref().ok_or("Vault locked")?.get(id)?;
+        Login {
+            host,
+            secret: Zeroizing::new(secret),
+            phrase: Zeroizing::new(phrase),
+        }
+    };
+    dial(store, login, trust, cols, rows).await
+}
+// Host key pins always live in the local vault, also for servers shared by a team account.
+pub async fn dial(
+    store: Store,
+    login: Login,
+    trust: String,
+    cols: u32,
+    rows: u32,
+) -> Result<Live, String> {
     timeout(Duration::from_secs(20), async move {
-        let (host, secret, phrase, pin) = {
-            let guard = store.lock().unwrap();
-            let vault = guard.as_ref().ok_or("Vault locked")?;
-            let (h, s, p) = vault.get(id)?;
-            let pin = vault.pin(&h.host, h.port)?;
-            (h, Zeroizing::new(s), Zeroizing::new(p), pin)
-        };
+        let Login {
+            host,
+            secret,
+            phrase,
+        } = login;
+        let pin = store
+            .lock()
+            .unwrap()
+            .as_ref()
+            .ok_or("Vault locked")?
+            .pin(&host.host, host.port)?;
         let rejection = Arc::new(Mutex::new(None));
         let handler = Verifier {
             pin: pin.clone(),

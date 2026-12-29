@@ -2,10 +2,9 @@
 mod account;
 #[cfg(test)]
 mod loopback;
-// Wired into commands in the next step.
-#[allow(dead_code)]
 mod share;
 mod ssh;
+mod team;
 mod vault;
 use std::sync::{Arc, Mutex};
 use vault::{Host, Vault};
@@ -19,11 +18,14 @@ use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 type Sessions = Arc<Mutex<HashMap<String, mpsc::Sender<Action>>>>;
 type Account = Arc<Mutex<Option<account::Session>>>;
+// Servers shared with this account, decrypted for the signed-in session only and never written to disk.
+type Shared = Arc<Mutex<HashMap<String, share::Item>>>;
 #[derive(Default)]
 struct App {
     store: Store,
     sessions: Sessions,
     account: Account,
+    shared: Shared,
 }
 impl App {
     fn vault<T>(&self, f: impl FnOnce(&Vault) -> Result<T, String>) -> Result<T, String> {
@@ -87,6 +89,7 @@ async fn connect(
     state: State<'_, App>,
     id: String,
     session: String,
+    shared: bool,
     cols: u32,
     rows: u32,
     trust: String,
@@ -113,7 +116,25 @@ async fn connect(
         }
     };
     // Keep only a weak sender across the lifetime of the reader.
-    let live = match ssh::open(state.store.clone(), &id, trust, cols, rows).await {
+    let opened = if shared {
+        let login = state
+            .shared
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map(|item| ssh::Login {
+                host: item.entry.clone(),
+                secret: Zeroizing::new(item.secret.clone()),
+                phrase: Zeroizing::new(item.passphrase.clone()),
+            });
+        match login {
+            Some(login) => ssh::dial(state.store.clone(), login, trust, cols, rows).await,
+            None => Err("Shared server is no longer available".into()),
+        }
+    } else {
+        ssh::open(state.store.clone(), &id, trust, cols, rows).await
+    };
+    let live = match opened {
         Ok(v) => v,
         Err(e) => {
             clear();
@@ -160,9 +181,11 @@ async fn sign_in(
 ) -> Result<account::Profile, String> {
     let password = Zeroizing::new(password);
     let slot = state.account.clone();
+    let shared = state.shared.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let session = account::sign_in(&server, &email, &password)?;
         let profile = session.profile.clone();
+        shared.lock().unwrap().clear();
         *slot.lock().unwrap() = Some(session);
         Ok(profile)
     })
@@ -173,6 +196,7 @@ async fn sign_in(
 #[tauri::command]
 async fn account_status(state: State<'_, App>) -> Result<Option<account::Profile>, String> {
     let slot = state.account.clone();
+    let shared = state.shared.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let Some(session) = slot.lock().unwrap().clone() else {
             return Ok(None);
@@ -182,7 +206,10 @@ async fn account_status(state: State<'_, App>) -> Result<Option<account::Profile
         if current.as_ref().is_some_and(|s| s.same(&session)) {
             match latest {
                 Some(profile) => current.as_mut().unwrap().profile = profile,
-                None => *current = None,
+                None => {
+                    *current = None;
+                    shared.lock().unwrap().clear();
+                }
             }
         }
         Ok(current.as_ref().map(|s| s.profile.clone()))
@@ -194,6 +221,108 @@ async fn account_status(state: State<'_, App>) -> Result<Option<account::Profile
 #[tauri::command]
 fn sign_out(state: State<App>) {
     *state.account.lock().unwrap() = None;
+    state.shared.lock().unwrap().clear();
+}
+const SIGNED_OUT: &str = "Sign in to a team account first";
+#[derive(serde::Serialize)]
+struct SharedHost {
+    #[serde(flatten)]
+    entry: Host,
+    sender: String,
+    fingerprint: String,
+}
+#[derive(serde::Serialize)]
+struct Team {
+    fingerprint: String,
+    conflict: bool,
+    hosts: Vec<SharedHost>,
+    failed: usize,
+}
+// Registers this device's public key, then fetches and opens what was shared with the account.
+// `conflict` means the account already uses the key of another device or vault.
+#[tauri::command]
+async fn sync_team(state: State<'_, App>, replace: bool) -> Result<Team, String> {
+    let (store, slot, shared) = (
+        state.store.clone(),
+        state.account.clone(),
+        state.shared.clone(),
+    );
+    tauri::async_runtime::spawn_blocking(move || {
+        let session = slot.lock().unwrap().clone().ok_or(SIGNED_OUT)?;
+        let identity = team::identity(store.lock().unwrap().as_ref().ok_or("Vault locked")?)?;
+        let fingerprint = share::fingerprint(&identity.public())?;
+        let conflict = !session.publish(&identity.public(), replace)?;
+        let (received, failed) = if conflict {
+            (Vec::new(), 0)
+        } else {
+            team::inbox(&identity, &session)?
+        };
+        let mut hosts = Vec::new();
+        let mut items = HashMap::new();
+        for r in received {
+            hosts.push(SharedHost {
+                entry: r.item.entry.clone(),
+                sender: r.sender,
+                fingerprint: r.fingerprint,
+            });
+            items.insert(r.item.entry.id.clone(), r.item);
+        }
+        if slot
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|s| s.same(&session))
+        {
+            *shared.lock().unwrap() = items;
+        } else {
+            return Err(SIGNED_OUT.into());
+        }
+        Ok(Team {
+            fingerprint,
+            conflict,
+            hosts,
+            failed,
+        })
+    })
+    .await
+    .map_err(|_| "Account worker failed")?
+}
+#[tauri::command]
+async fn share_targets(state: State<'_, App>, id: String) -> Result<team::Targets, String> {
+    let slot = state.account.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let session = slot.lock().unwrap().clone().ok_or(SIGNED_OUT)?;
+        team::targets(&session, &id)
+    })
+    .await
+    .map_err(|_| "Account worker failed")?
+}
+// Seals a personal host for the chosen accounts. An empty list withdraws it from everyone.
+#[tauri::command]
+async fn share_host(
+    state: State<'_, App>,
+    id: String,
+    base: i64,
+    picks: Vec<team::Pick>,
+) -> Result<(), String> {
+    let (store, slot) = (state.store.clone(), state.account.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let session = slot.lock().unwrap().clone().ok_or(SIGNED_OUT)?;
+        let (identity, item) = {
+            let guard = store.lock().unwrap();
+            let vault = guard.as_ref().ok_or("Vault locked")?;
+            let (entry, secret, passphrase) = vault.get(&id)?;
+            let item = share::Item {
+                entry,
+                secret,
+                passphrase,
+            };
+            (team::identity(vault)?, item)
+        };
+        team::publish(&identity, &session, &item, base, &picks)
+    })
+    .await
+    .map_err(|_| "Account worker failed")?
 }
 fn main() {
     tauri::Builder::default()
@@ -209,7 +338,10 @@ fn main() {
             disconnect,
             sign_in,
             account_status,
-            sign_out
+            sign_out,
+            sync_team,
+            share_targets,
+            share_host
         ])
         .run(tauri::generate_context!())
         .expect("Cannot launch Harbor SSH");

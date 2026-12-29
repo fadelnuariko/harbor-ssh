@@ -12,6 +12,12 @@
     <input id="search" type="search" placeholder="Search hosts or tags" aria-label="Search hosts">
     <header class="flex items-center justify-between"><small>Personal hosts</small><button id="add" class="primary">+ Add</button></header>
     <div id="hosts" class="overflow-y-auto flex-1"></div>
+    <div id="teamBox" hidden class="grid gap-2">
+      <header class="flex items-center justify-between"><small>Shared with me</small><button id="sync" title="Check for shared servers">Refresh</button></header>
+      <div id="team" class="overflow-y-auto max-h-48"></div>
+      <p id="teamNote" class="text-xs wrap-anywhere"></p>
+      <button id="adopt" hidden>Use this device for sharing</button>
+    </div>
     <div class="grid gap-2">
       <p class="text-xs">Local vault · Unlocked</p>
       <p id="who" class="text-xs wrap-anywhere"></p>
@@ -68,7 +74,17 @@
       <p id="keep">Leave the secret blank to retain saved credentials.</p>
       <label>Tags<input id="tags" placeholder="web, staging"></label>
       <p role="alert"></p>
-      <div class="flex gap-2"><button id="delete" type="button" class="danger">Delete</button><button class="ml-auto" id="cancel" type="button">Cancel</button><button class="primary">Save host</button></div>
+      <div class="flex gap-2"><button id="delete" type="button" class="danger">Delete</button><button id="shareOpen" type="button" hidden>Share…</button><button class="ml-auto" id="cancel" type="button">Cancel</button><button class="primary">Save host</button></div>
+    </form>
+  </dialog>
+  <dialog id="sharing">
+    <form id="share" class="grid gap-3">
+      <h2></h2>
+      <p>Chosen accounts receive this server's address and credential, encrypted for their device. Confirm each device key with its owner over a separate channel.</p>
+      <p>Removing someone later does not erase what they already received. Change the password or key on the server as well.</p>
+      <div id="people" class="grid gap-2"></div>
+      <p role="alert"></p>
+      <div class="flex justify-end gap-2"><button id="shareCancel" type="button">Cancel</button><button class="primary">Save sharing</button></div>
     </form>
   </dialog>
   <dialog id="question"><form method="dialog" class="grid gap-4"><h2></h2><p class="whitespace-pre-wrap wrap-anywhere"></p><div class="flex justify-end gap-2"><button autofocus value="no">Cancel</button><button value="yes"></button></div></form></dialog>

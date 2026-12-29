@@ -5,7 +5,8 @@ import './style.css'
 import '@xterm/xterm/css/xterm.css'
 import { fuzzy } from './fuzzy'
 
-type Host = { id: string; label: string; host: string; port: number; username: string; kind: 'password' | 'key'; tags: string }
+// sender is set only on servers shared by another account; those are read-only here.
+type Host = { id: string; label: string; host: string; port: number; username: string; kind: 'password' | 'key'; tags: string; sender?: string; fingerprint?: string }
 type Output = { type: 'data' | 'closed'; data: string }
 const $ = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector)!
 const field = (name: string) => $<HTMLInputElement>('#' + name)
@@ -38,28 +39,34 @@ const vault = $<HTMLDialogElement>('#vault')
 const editor = $<HTMLDialogElement>('#editor')
 const search = field('search')
 let hosts: Host[] = []
+let team: Host[] = []
 async function refresh() {
   hosts = await invoke<Host[]>('list_hosts', {})
   render()
 }
-function render() {
-  const list = $('#hosts')
+function rows(list: HTMLElement, items: Host[], empty: string) {
   list.replaceChildren()
-  for (const h of hosts) {
+  for (const h of items) {
     if (!fuzzy(search.value, `${h.label} ${address(h)} ${h.tags}`)) continue
     const row = document.createElement('div')
     row.className = 'row'
-    const open = button('', `Connect to ${address(h)}`, () => openTab(h))
+    const from = h.sender === undefined ? '' : `\nShared by ${h.sender} · device key ${h.fingerprint}`
+    const open = button('', `Connect to ${address(h)}${from}`, () => openTab(h))
     const label = document.createElement('span')
     label.textContent = h.label
     const detail = document.createElement('span')
     detail.className = 'detail'
     detail.textContent = address(h)
     open.append(label, detail)
-    row.append(open, button('•••', `Edit ${h.label}`, () => edit(h)))
+    row.append(open)
+    if (h.sender === undefined) row.append(button('•••', `Edit ${h.label}`, () => edit(h)))
     list.append(row)
   }
-  if (!list.childElementCount) list.textContent = hosts.length ? 'No matching hosts' : 'No saved hosts'
+  if (!list.childElementCount) list.textContent = items.length ? 'No matching hosts' : empty
+}
+function render() {
+  rows($('#hosts'), hosts, 'No saved hosts')
+  rows($('#team'), team, 'Nothing shared with you yet')
 }
 search.oninput = render
 vault.oncancel = event => event.preventDefault()
@@ -80,16 +87,48 @@ $('#unlock').onsubmit = async event => {
 }
 
 type Profile = { email: string; name: string; role: string; organization: string }
+type Team = { fingerprint: string; conflict: boolean; hosts: Host[]; failed: number }
 const portal = $<HTMLDialogElement>('#portal')
 let signedIn = false
+let manager = false
 function account(profile: Profile | null, note = 'Not signed in to a team account') {
   signedIn = !!profile
+  manager = !!profile && profile.role !== 'member'
   $('#who').textContent = profile ? `${profile.name} · ${profile.role} · ${profile.organization}` : note
   $('#who').title = profile?.email ?? ''
   $('#signin').hidden = signedIn
   $('#signout').hidden = !signedIn
+  $('#teamBox').hidden = !signedIn
+  if (!signedIn) {
+    team = []
+    $('#teamNote').textContent = ''
+    $('#adopt').hidden = true
+    render()
+  }
 }
 account(null)
+// Registers this device's key and loads the servers shared with the account. Sharing problems never affect personal hosts.
+let syncing = false
+async function sync(replace = false) {
+  if (!signedIn || syncing) return
+  syncing = true
+  try {
+    const result = await invoke<Team>('sync_team', { replace })
+    if (!signedIn) return
+    team = result.hosts
+    $('#adopt').hidden = !result.conflict
+    $('#teamNote').textContent = result.conflict
+      ? 'This account is set up for sharing on another device or vault.'
+      : `Your device key: ${result.fingerprint}` + (result.failed ? `\n${result.failed} shared server(s) could not be verified and were hidden.` : '')
+    render()
+  } catch (error) {
+    if (signedIn) $('#teamNote').textContent = String(error)
+  } finally { syncing = false }
+}
+$('#sync').onclick = () => sync()
+$('#adopt').onclick = async () => {
+  if (await confirmAction('Use this device for sharing?', 'Servers already shared with your account stop working until an admin shares them again.', 'Use this device')) await sync(true)
+}
 $('#signin').onclick = () => {
   $('#portal [role=alert]').textContent = ''
   field('server').value = localStorage.getItem('server') ?? field('server').defaultValue
@@ -110,6 +149,7 @@ $('#login').onsubmit = async event => {
     localStorage.setItem('server', server)
     localStorage.setItem('email', email)
     portal.close()
+    void sync()
   } catch (error) { $('#portal [role=alert]').textContent = String(error) }
   finally {
     buttons.forEach(b => b.disabled = false)
@@ -126,6 +166,7 @@ setInterval(async () => {
   try {
     const profile = await invoke<Profile | null>('account_status')
     if (signedIn) account(profile, 'Session expired. Sign in again.')
+    void sync()
   } catch {}
 }, 300000)
 
@@ -147,6 +188,7 @@ function edit(h?: Host) {
   $('#editor h2').textContent = h ? 'Edit host' : 'Add host'
   $('#editor [role=alert]').textContent = ''
   $('#delete').hidden = !h
+  $('#shareOpen').hidden = !h || !manager
   for (const name of ['label','host','username','tags'] as const) field(name).value = h?.[name] ?? ''
   field('port').value = String(h?.port ?? 22)
   kind.value = h?.kind ?? 'password'
@@ -174,6 +216,69 @@ async function update(command: string, args: Record<string, unknown>) {
 $('#delete').onclick = async () => {
   if (editing && await confirmAction('Delete host?', `Remove ${editing.label} and its saved credentials?`, 'Delete')) {
     await update('delete_host', { id: editing.id })
+  }
+}
+type Target = { id: string; name: string; email: string; key: string | null; fingerprint: string | null; selected: boolean }
+const sharing = $<HTMLDialogElement>('#sharing')
+let offer: { host: Host; base: number; accounts: Target[] } | undefined
+async function share(h: Host) {
+  const alert = $('#sharing [role=alert]')
+  const people = $('#people')
+  offer = undefined
+  alert.textContent = ''
+  $('#sharing h2').textContent = `Share ${h.label}`
+  people.textContent = 'Loading accounts…'
+  sharing.showModal()
+  try {
+    const result = await invoke<{ base: number; accounts: Target[] }>('share_targets', { id: h.id })
+    if (!sharing.open || offer) return
+    offer = { host: h, ...result }
+    people.replaceChildren()
+    for (const a of result.accounts) {
+      const row = document.createElement('label')
+      row.className = 'pick'
+      const box = document.createElement('input')
+      box.type = 'checkbox'
+      box.value = a.id
+      box.disabled = !a.key
+      box.checked = a.selected && !!a.key
+      const text = document.createElement('span')
+      text.textContent = `${a.name} · ${a.email}`
+      const detail = document.createElement('span')
+      detail.className = 'detail'
+      detail.textContent = a.fingerprint ? `Device key ${a.fingerprint}` : 'Has not signed in on the desktop app yet'
+      text.append(detail)
+      row.append(box, text)
+      people.append(row)
+    }
+    if (!result.accounts.length) people.textContent = 'No other accounts yet. Invite them from the account portal.'
+  } catch (error) {
+    people.replaceChildren()
+    alert.textContent = String(error)
+  }
+}
+$('#shareOpen').onclick = () => {
+  const h = editing
+  if (!h) return
+  editor.close()
+  void share(h)
+}
+$('#shareCancel').onclick = () => sharing.close()
+$('#share').onsubmit = async event => {
+  event.preventDefault()
+  if (!offer) return
+  const chosen = new Set([...$('#people').querySelectorAll<HTMLInputElement>('input:checked')].map(i => i.value))
+  const picks = offer.accounts.filter(a => a.key && chosen.has(a.id)).map(a => ({ account: a.id, key: a.key }))
+  const buttons = sharing.querySelectorAll('button')
+  buttons.forEach(b => b.disabled = true)
+  sharing.oncancel = e => e.preventDefault()
+  try {
+    await invoke('share_host', { id: offer.host.id, base: offer.base, picks })
+    sharing.close()
+  } catch (error) { $('#sharing [role=alert]').textContent = String(error) }
+  finally {
+    buttons.forEach(b => b.disabled = false)
+    sharing.oncancel = null
   }
 }
 $('#save').onsubmit = event => {
@@ -254,7 +359,7 @@ async function connect(t: Tab, trust = ''): Promise<void> {
   }
   const {cols, rows} = term
   try {
-    await invoke('connect', {id: host.id, session, cols, rows, trust, events})
+    await invoke('connect', {id: host.id, session, shared: host.sender !== undefined, cols, rows, trust, events})
     if (!tabs.has(t)) { await invoke('disconnect', {session}); return }
     if (t.state === 'Closed') return
     t.state = 'Connected'
@@ -292,8 +397,8 @@ $('#reconnect').onclick = async () => {
   try {
     await refresh()
     if (active !== previous || previous.state !== 'Closed') return
-    const current = hosts.find(h => h.id === previous.host.id)
-    if (!current) return report(previous, 'Host no longer exists')
+    const current = (previous.host.sender === undefined ? hosts : team).find(h => h.id === previous.host.id)
+    if (!current) return report(previous, previous.host.sender === undefined ? 'Host no longer exists' : 'Shared server is no longer available. Sign in again or ask an admin.')
     openTab(current)
     await close(previous)
   } catch (error) { report(previous, error) }
