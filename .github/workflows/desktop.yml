@@ -6,6 +6,58 @@ on:
 permissions:
   contents: read
 jobs:
+  server:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-22.04, arch: x86_64}
+          - {os: ubuntu-22.04-arm, arch: aarch64}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential musl-tools
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.arch }}-unknown-linux-musl
+      - run: cargo build --locked --release -p sync-server --target ${{ matrix.arch }}-unknown-linux-musl
+      - run: cp target/${{ matrix.arch }}-unknown-linux-musl/release/sync-server sync-server-${{ matrix.arch }}
+      - run: file sync-server-${{ matrix.arch }} && ! ldd sync-server-${{ matrix.arch }}
+      - run: python3 sync-server/tests/accounts.py sync-server-${{ matrix.arch }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sync-server-${{ matrix.arch }}
+          path: sync-server-${{ matrix.arch }}
+          if-no-files-found: error
+  server-package:
+    needs: server
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: sync-server-*
+          path: harbor-accounts
+          merge-multiple: true
+      - run: |
+          cd sync-server
+          cp deploy/install.sh deploy/harbor-accounts.service deploy/terminal.nginx deploy/Caddyfile tests/accounts.py README.md ../harbor-accounts/
+          cd ../harbor-accounts
+          chmod 755 sync-server-x86_64 sync-server-aarch64
+          sha256sum sync-server-* install.sh harbor-accounts.service terminal.nginx Caddyfile accounts.py README.md > SHA256SUMS
+          cd ..
+          tar czf harbor-accounts-ubuntu.tar.gz harbor-accounts
+          sha256sum harbor-accounts-ubuntu.tar.gz | tee harbor-accounts-ubuntu.sha256
+      # The archive must pass its own optional pre-install test on a clean runner.
+      - run: |
+          mkdir check && tar xzf harbor-accounts-ubuntu.tar.gz -C check && cd check/harbor-accounts
+          sha256sum -c SHA256SUMS
+          python3 accounts.py "./sync-server-$(uname -m)"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: harbor-accounts-ubuntu
+          path: |
+            harbor-accounts-ubuntu.tar.gz
+            harbor-accounts-ubuntu.sha256
+          if-no-files-found: error
   linux:
     runs-on: ubuntu-22.04
     steps:

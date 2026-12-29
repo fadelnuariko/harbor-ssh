@@ -1,6 +1,6 @@
 # Harbor Accounts 0.1 — Ubuntu 22.04/24.04 LTS
 
-Panel web & API satu organisasi untuk terminal.fadelnuariko.web.id. Belum merupakan server sinkronisasi SSH. Jangan masukkan password SSH, master password vault, maupun private key. Akun web terpisah dari akun Linux dan aplikasi desktop. Tidak ada SMTP, reset via email, MFA, atau verifikasi kepemilikan email. Kirim undangan lewat kanal privat dan konfirmasi identitas penerima. Batasi ke VPN/IP kantor bila memungkinkan.
+Panel web & API satu organisasi untuk terminal.fadelnuariko.web.id. Layanan ini juga meneruskan server SSH yang dibagikan antar akun, tetapi hanya dalam bentuk ciphertext yang disegel di aplikasi desktop; lihat `docs/SHARING.md`. Jangan masukkan password SSH, master password vault, maupun private key ke panel web. Akun web terpisah dari akun Linux dan aplikasi desktop. Tidak ada SMTP, reset via email, MFA, atau verifikasi kepemilikan email. Kirim undangan lewat kanal privat dan konfirmasi identitas penerima. Batasi ke VPN/IP kantor bila memungkinkan.
 
 ## Instalasi dari arsip Ubuntu
 
@@ -18,7 +18,7 @@ sudo bash install.sh
 curl -fsS http://127.0.0.1:8787/api/status
 ```
 
-Instalasi membuat user sistem `harbor-accounts`, secret acak terpisah, service systemd, dan data SQLite di `/var/lib/harbor-accounts/accounts.sqlite`. Jangan pakai user sistem yang sama untuk pekerjaan lain. Update: backup, lalu jalankan installer versi baru; secrets dan data yang ada dipertahankan. Status awal harus `{"configured":false}`.
+Instalasi membuat user sistem `harbor-accounts`, secret acak terpisah, service systemd, dan data SQLite di `/var/lib/harbor-accounts/accounts.sqlite`. Jangan pakai user sistem yang sama untuk pekerjaan lain. Update: backup, lalu jalankan installer versi baru; secrets dan data yang ada dipertahankan, dan tabel baru ditambahkan otomatis saat layanan mulai. Status awal instalasi baru harus `{"configured":false}`; setelah update pada server yang sudah dipakai, statusnya tetap `{"configured":true}`.
 
 ## HTTPS — pilih satu
 
@@ -43,6 +43,7 @@ curl -fsS https://terminal.fadelnuariko.web.id/api/status
 2. Buka https://terminal.fadelnuariko.web.id lalu buat organisasi dan pemilik pertama. Simpan sandi unik minimal 12 karakter di password manager. Registrasi owner berikutnya ditolak. Sesudah sukses, hapus baris HARBOR_SETUP dengan `sudoedit /etc/harbor-accounts/secrets.env`, pertahankan HARBOR_JWT, lalu `sudo systemctl restart harbor-accounts`.
 3. Masukkan email rekan, buat undangan, salin tautan sekali tampil, kirim pribadi. Berlaku 24 jam sekali pakai, terikat email. Tautan hilang? Cabut dan buat ulang. Rekan membuka tautan dan membuat password sendiri. Pemegang link yang tahu email bisa mendaftar; link bukan verifikasi mailbox.
 4. Owner dapat mengubah peran dan menangguhkan admin/anggota. Admin hanya mengelola anggota biasa dan undangan. Akun ditangguhkan tidak bisa login; perubahan peran membatalkan sesi. Logout dan ganti password membatalkan seluruh token akun. Sesi JWT 1 jam, hanya di memori browser, refresh halaman perlu login lagi. Penangguhan bukan pencabutan akses ke mesin SSH.
+5. Bagian “Akses server” menampilkan server mana yang dibagikan ke akun mana dan menyediakan tombol cabut. Membagikan hanya dapat dilakukan owner/admin dari aplikasi desktop, kepada akun yang sudah pernah masuk di aplikasi desktop. Panel tidak pernah menerima alamat maupun credential; label server terlihat oleh server. Menangguhkan akun menghapus semua bagian untuk akun itu. Mencabut tidak menghapus yang sudah diterima perangkat anggota: ganti password atau authorized key di mesin SSH tersebut.
 
 ## Operasi
 
@@ -58,4 +59,4 @@ Lindungi backup, simpan salinan terenkripsi di lokasi lain. Rotasi JWT secret de
 
 ## Source workspace (arsip terpisah)
 
-Dari root workspace: `cargo build --locked -p sync-server`, `python3 sync-server/tests/accounts.py target/debug/sync-server`, tes UI dengan Chrome dan `uv run --with playwright python sync-server/tests/ui.py target/debug/sync-server`. Untuk build Ubuntu native gunakan `cargo build --locked --release -p sync-server` (Rust stable terbaru, build-essential). Cross build Mac opsional `bash sync-server/deploy/cross.sh`. Panel tersemat di executable. Skema aktif `accounts.sql`; `schema.sql` hanyalah rancangan sharing lama, jangan dijalankan. API JSON: GET /api/status; POST /api/setup, /api/join, /api/login; dengan Bearer GET /api/me, /api/members, /api/invites; POST /api/invite, /api/revoke, /api/member, /api/password, /api/logout. Contoh payload di tests/accounts.py.
+Dari root workspace: `cargo build --locked -p sync-server`, `python3 sync-server/tests/accounts.py target/debug/sync-server`, tes UI dengan Chrome dan `uv run --with playwright python sync-server/tests/ui.py target/debug/sync-server`. Untuk build Ubuntu native gunakan `cargo build --locked --release -p sync-server` (Rust stable terbaru, build-essential). Cross build Mac opsional `bash sync-server/deploy/cross.sh`. Panel tersemat di executable. Skema aktif `accounts.sql`; `schema.sql` hanyalah rancangan sharing lama, jangan dijalankan. API JSON: GET /api/status; POST /api/setup, /api/join, /api/login; dengan Bearer GET /api/me, /api/members, /api/invites; POST /api/invite, /api/revoke, /api/member, /api/password, /api/logout. Berbagi: GET /api/devices, /api/shares, /api/access; POST /api/device, /api/share, /api/unshare. Contoh payload di tests/accounts.py.

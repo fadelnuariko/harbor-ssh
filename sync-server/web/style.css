@@ -29,7 +29,8 @@ button:hover { filter: brightness(.92) }
 .paused { color: #85420a; background: #fff1d3 }
 #notice,#share { border-radius: 12px; padding: .9rem 1rem; background: #e3f1fc; color: #184369; margin: 1rem 0 }
 #notice { position: sticky; top: .5rem; z-index: 1; box-shadow: 0 3px 12px #102a4014 }
-#invites > p { margin-top: 1rem }
+#invites > p, #servers > p { margin-top: 1rem }
+.nested { margin-left: 1.5rem; margin-top: .6rem; padding-top: .6rem; border-top-style: dashed }
 @media (max-width: 620px) {
   main { margin-top: 1.3rem }
   #access { margin-top: 0 }

@@ -81,6 +81,7 @@ function signOut() {
   clearLink();
   $("members").replaceChildren();
   $("invites").replaceChildren();
+  $("servers").replaceChildren();
   $("invite").reset();
   $("password").reset();
   for (const id of ["person", "identity", "organization"]) $(id).textContent = "";
@@ -125,6 +126,7 @@ function memberRow(person) {
     if (!confirm(`${action}: ${email}?`)) return;
     await api("member", {id, role: newRole, active: enabled});
     await loadMembers();
+    await loadServers();
     return "Akun diperbarui.";
   }
   if (editable && owner) {
@@ -169,9 +171,38 @@ async function loadInvites() {
   }));
   if (!invites.length) $("invites").append(element("p", "Belum ada undangan aktif."));
 }
+async function loadServers() {
+  const servers = await api("access");
+  const lines = [];
+  for (const server of servers) {
+    const count = `${server.accounts.length} akun`;
+    const head = row(server.label, `Dibagikan oleh ${server.sender.name} · ${count}`);
+    head.append(button("Cabut semua", async () => {
+      if (!confirm(`Cabut akses ${server.label} dari semua akun?`)) return;
+      await api("unshare", {id: server.id});
+      await loadServers();
+      return "Akses dicabut. Ganti kata sandi atau kunci di server tersebut.";
+    }, true));
+    lines.push(head);
+    for (const person of server.accounts) {
+      const line = row(person.name, person.email);
+      line.classList.add("nested");
+      line.append(button("Cabut", async () => {
+        if (!confirm(`Cabut akses ${server.label} dari ${person.email}?`)) return;
+        await api("unshare", {id: server.id, account: person.id});
+        await loadServers();
+        return "Akses dicabut. Ganti kata sandi atau kunci di server tersebut.";
+      }, true));
+      lines.push(line);
+    }
+  }
+  $("servers").replaceChildren(...lines);
+  if (!servers.length) $("servers").append(element("p", "Belum ada server yang dibagikan."));
+}
 async function refresh() {
   await loadMembers();
   await loadInvites();
+  await loadServers();
 }
 $("refresh").onclick = () => run(refresh);
 function clearLink() {
