@@ -17,7 +17,12 @@ pub struct Vault {
 struct State {
     hosts: Vec<Record>,
     pins: Vec<Pin>,
+    #[serde(default)]
+    identity: Secret,
 }
+#[derive(Default, Serialize, Deserialize, zeroize::ZeroizeOnDrop)]
+#[serde(transparent)]
+struct Secret(String);
 #[derive(Serialize, Deserialize)]
 struct Pin {
     host: String,
@@ -250,10 +255,55 @@ impl Vault {
             Ok(())
         })
     }
+
+    // The device's private sharing key. Created once; it never leaves the encrypted snapshot.
+    #[allow(dead_code)]
+    pub fn identity(
+        &self,
+        fresh: impl FnOnce() -> Zeroizing<String>,
+    ) -> Result<Zeroizing<String>, String> {
+        let current = |state: &State| Zeroizing::new(state.identity.0.clone());
+        let state = Self::load(&self.db, &self.key)?;
+        if !state.identity.0.is_empty() {
+            return Ok(current(&state));
+        }
+        let mut out = Zeroizing::new(String::new());
+        self.update(|state| {
+            if state.identity.0.is_empty() {
+                state.identity = Secret(fresh().to_string());
+            }
+            out = current(state);
+            Ok(())
+        })?;
+        Ok(out)
+    }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn identity_is_created_once_and_encrypted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.db");
+        let v = Vault::open(&path, "pw").unwrap();
+        let other = Vault::open(&path, "pw").unwrap();
+        let first = v
+            .identity(|| Zeroizing::new("device-private-key".into()))
+            .unwrap();
+        let second = other.identity(|| unreachable!()).unwrap();
+        assert_eq!(*first, "device-private-key");
+        assert_eq!(*second, *first);
+        v.save(host(), "secret".into(), String::new()).unwrap();
+        drop(v);
+        drop(other);
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(!bytes.windows(first.len()).any(|w| w == first.as_bytes()));
+        let v = Vault::open(&path, "pw").unwrap();
+        assert_eq!(*v.identity(|| unreachable!()).unwrap(), *first);
+        assert_eq!(v.list().unwrap().len(), 1);
+        let old: State = serde_json::from_str(r#"{"hosts":[],"pins":[]}"#).unwrap();
+        assert!(old.identity.0.is_empty());
+    }
     #[test]
     fn vault_password_unlock() {
         let dir = tempfile::tempdir().unwrap();

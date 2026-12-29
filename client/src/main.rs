@@ -2,6 +2,9 @@
 mod account;
 #[cfg(test)]
 mod loopback;
+// Wired into commands in the next step.
+#[allow(dead_code)]
+mod share;
 mod ssh;
 mod vault;
 use std::sync::{Arc, Mutex};
