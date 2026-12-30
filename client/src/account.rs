@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use ureq::{
     tls::{RootCerts, TlsConfig, TlsProvider},
     Agent,
@@ -14,11 +17,14 @@ pub struct Profile {
     pub role: String,
     pub organization: String,
 }
-// The token stays in this process; the UI only receives the profile.
+// The tokens stay in this process and the encrypted vault; the UI only receives the profile.
 #[derive(Clone)]
 pub struct Session {
     base: String,
-    token: Zeroizing<String>,
+    // Shared by every clone, so a renewed token reaches them all.
+    token: Arc<Mutex<Zeroizing<String>>>,
+    // The device session that renews the short-lived token. Absent on a server from before device sessions.
+    refresh: Option<Zeroizing<String>>,
     pub profile: Profile,
 }
 #[derive(Serialize)]
@@ -29,6 +35,7 @@ struct Login<'a> {
 #[derive(Deserialize)]
 struct Token {
     token: String,
+    refresh: Option<String>,
 }
 
 const UNREACHABLE: &str = "Cannot reach the account server";
@@ -126,6 +133,20 @@ fn me(base: &str, token: &str) -> Result<Option<Profile>, String> {
         _ => Err(format!("Account server error ({status})")),
     }
 }
+// Trades a device session for a fresh token. None means the server has ended that session.
+fn renew(base: &str, refresh: &str) -> Result<Option<Zeroizing<String>>, String> {
+    let body = Zeroizing::new(serde_json::json!({"refresh":refresh}).to_string());
+    let (status, text) = send(base, "session/renew", None, Some(body.as_bytes()))?;
+    match status {
+        200 => Ok(Some(Zeroizing::new(
+            serde_json::from_str::<Token>(&text)
+                .map_err(|_| UNEXPECTED)?
+                .token,
+        ))),
+        400 | 401 | 404 | 405 => Ok(None),
+        _ => Err(format!("Account server error ({status})")),
+    }
+}
 
 pub fn sign_in(server: &str, email: &str, password: &str) -> Result<Session, String> {
     let base = base(server)?;
@@ -136,23 +157,42 @@ pub fn sign_in(server: &str, email: &str, password: &str) -> Result<Session, Str
         })
         .map_err(|_| "Invalid sign-in details")?,
     );
-    let (status, text) = send(&base, "login", None, Some(&body))?;
-    let token = match status {
-        200 => Zeroizing::new(
-            serde_json::from_str::<Token>(&text)
-                .map_err(|_| UNEXPECTED)?
-                .token,
-        ),
+    // A server from before device sessions has no such route; it still signs in, for one hour.
+    let mut reply = send(&base, "session/open", None, Some(&body))?;
+    if matches!(reply.0, 404 | 405) {
+        reply = send(&base, "login", None, Some(&body))?;
+    }
+    let (status, text) = reply;
+    let granted = match status {
+        200 => serde_json::from_str::<Token>(&text).map_err(|_| UNEXPECTED)?,
         400 | 401 => return Err("Incorrect email or password".into()),
         429 => return Err("Too many attempts. Try again in a minute.".into()),
         _ => return Err(format!("Account server error ({status})")),
     };
+    let token = Zeroizing::new(granted.token);
     let profile = me(&base, &token)?.ok_or(UNEXPECTED)?;
     Ok(Session {
         base,
-        token,
+        token: Arc::new(Mutex::new(token)),
+        refresh: granted.refresh.map(Zeroizing::new),
         profile,
     })
+}
+// Signs in again with a device session kept in the vault. None means the server has ended it.
+pub fn resume(server: &str, refresh: Zeroizing<String>) -> Result<Option<Session>, String> {
+    let base = base(server)?;
+    let Some(token) = renew(&base, &refresh)? else {
+        return Ok(None);
+    };
+    let Some(profile) = me(&base, &token)? else {
+        return Ok(None);
+    };
+    Ok(Some(Session {
+        base,
+        token: Arc::new(Mutex::new(token)),
+        refresh: Some(refresh),
+        profile,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -197,12 +237,47 @@ pub struct Grant {
 }
 
 impl Session {
+    fn token(&self) -> Zeroizing<String> {
+        self.token.lock().unwrap().clone()
+    }
+    // false means there is no device session or the server has ended it.
+    fn renew(&self) -> Result<bool, String> {
+        let Some(refresh) = &self.refresh else {
+            return Ok(false);
+        };
+        let Some(token) = renew(&self.base, refresh)? else {
+            return Ok(false);
+        };
+        *self.token.lock().unwrap() = token;
+        Ok(true)
+    }
+    // None means the server no longer accepts this session, even after trying to renew it.
     pub fn refresh(&self) -> Result<Option<Profile>, String> {
-        me(&self.base, &self.token)
+        match me(&self.base, &self.token())? {
+            None if self.renew()? => me(&self.base, &self.token()),
+            profile => Ok(profile),
+        }
+    }
+    // The server address and device session to keep in the vault.
+    pub fn saved(&self) -> Option<(&str, &str)> {
+        self.refresh
+            .as_ref()
+            .map(|refresh| (self.base.as_str(), refresh.as_str()))
+    }
+    // Ends the device session on the server. Best effort: the device has already forgotten it.
+    pub fn close(&self) {
+        if let Some(refresh) = &self.refresh {
+            let body = Zeroizing::new(serde_json::json!({"refresh":refresh.as_str()}).to_string());
+            let _ = send(&self.base, "session/close", None, Some(body.as_bytes()));
+        }
     }
     fn call(&self, path: &str, body: Option<serde_json::Value>) -> Result<(u16, String), String> {
         let bytes = body.map(|b| b.to_string().into_bytes());
-        let (status, text) = send(&self.base, path, Some(&self.token), bytes.as_deref())?;
+        let mut reply = send(&self.base, path, Some(&self.token()), bytes.as_deref())?;
+        if reply.0 == 401 && self.renew()? {
+            reply = send(&self.base, path, Some(&self.token()), bytes.as_deref())?;
+        }
+        let (status, text) = reply;
         match status {
             200 | 409 => Ok((status, text.to_string())),
             401 => Err("Session expired. Sign in again.".into()),
@@ -250,7 +325,7 @@ impl Session {
         Ok(())
     }
     pub fn same(&self, other: &Session) -> bool {
-        *self.token == *other.token
+        Arc::ptr_eq(&self.token, &other.token)
     }
 }
 
@@ -305,12 +380,48 @@ mod tests {
         assert_eq!(session.profile.email, email);
         assert_eq!(session.profile.role, "owner");
         assert_eq!(session.refresh().unwrap().unwrap().id, session.profile.id);
+        assert!(session.same(&session.clone()));
+        let (server, refresh) = session.saved().unwrap();
+        assert_eq!(server, url);
+        // An expired or damaged token is replaced through the device session without signing in again.
+        *session.token.lock().unwrap() = Zeroizing::new("stale".into());
+        assert_eq!(session.directory().unwrap().len(), 2);
+        assert_ne!(*session.token(), "stale");
+        *session.token.lock().unwrap() = Zeroizing::new("stale".into());
+        assert_eq!(session.refresh().unwrap().unwrap().id, session.profile.id);
+        let resumed = resume(&url, Zeroizing::new(refresh.to_owned()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(resumed.profile.id, session.profile.id);
+        assert!(!resumed.same(&session));
+        assert_eq!(
+            resume("http://127.0.0.1:1", Zeroizing::new(refresh.to_owned()))
+                .err()
+                .as_deref(),
+            Some(UNREACHABLE)
+        );
+        // Without a device session, as on an older server, a rejected token ends the session.
         let stale = Session {
-            token: Zeroizing::new("stale".into()),
+            token: Arc::new(Mutex::new(Zeroizing::new("stale".into()))),
+            refresh: None,
             ..session.clone()
         };
-        assert!(stale.refresh().unwrap().is_none());
+        assert!(stale.refresh().unwrap().is_none() && stale.saved().is_none());
         assert!(!stale.same(&session));
+        // Signing out on one device ends only that device session.
+        resumed.close();
+        assert!(resume(&url, Zeroizing::new(refresh.to_owned()))
+            .unwrap()
+            .is_none());
+        let other = sign_in(&url, &email, &var("TEST_ACCOUNT_PASSWORD")).unwrap();
+        *session.token.lock().unwrap() = Zeroizing::new("stale".into());
+        assert!(session.refresh().unwrap().is_none());
+        assert_eq!(other.refresh().unwrap().unwrap().id, session.profile.id);
+        if let Ok(old) = std::env::var("TEST_OLD_ACCOUNT_URL") {
+            let legacy = sign_in(&old, &email, &var("TEST_ACCOUNT_PASSWORD")).unwrap();
+            assert!(legacy.saved().is_none());
+            assert_eq!(legacy.refresh().unwrap().unwrap().email, email);
+        }
     }
     #[test]
     #[ignore = "set TEST_TLS_URL to an https account server"]

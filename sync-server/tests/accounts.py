@@ -45,6 +45,20 @@ with tempfile.TemporaryDirectory() as d:
         call('member',owner,id=mid,role='member',active=True)
         user=login(pw);call('password',user,password=pw,new_password=newpw);call('me',user,401)
         user=login(newpw);call('logout',user);call('me',user,401)
+        # A device session renews the one-hour token and survives logout, until it is closed or the password, role or status of the account changes.
+        device=lambda:call('session/open',email=m['email'],password=newpw)
+        renew=lambda refresh,expected=200:call('session/renew',expected=expected,refresh=refresh)
+        call('session/open',expected=401,email=m['email'],password='wrong');call('session/open',expected=400,email=m['email'])
+        dev=device();other=device()['refresh'];assert call('me',dev['token'])['id']==mid
+        again=renew(dev['refresh']);assert call('me',again['token'])['id']==mid and 'refresh' not in again
+        renew('x'*72,401);call('session/renew',expected=400,email=m['email']);call('session/other',expected=400,refresh=other)
+        call('session/close',refresh=other);renew(other,401);call('session/close',refresh=other);renew(dev['refresh'])
+        call('logout',again['token']);call('me',again['token'],401);assert call('me',renew(dev['refresh'])['token'])['id']==mid
+        dev=dev['refresh'];call('password',login(newpw),password=newpw,new_password=pw);renew(dev,401)
+        call('password',login(pw),password=pw,new_password=newpw)
+        dev=device()['refresh'];call('member',owner,id=mid,role='member',active=False);renew(dev,401)
+        call('member',owner,id=mid,role='member',active=True);renew(dev,401)
+        held=[device()['refresh'] for _ in range(11)];renew(held[0],401);renew(held[1]);renew(held[10])
         user=login(newpw);b=lambda n:base64.b64encode(secrets.token_bytes(n)).decode()
         ok,mk,sid=b(32),b(32),str(uuid.uuid4())
         g=lambda account,key,size=64:dict(account=account,key=key,encapped=b(32),sealed=b(size))
@@ -80,9 +94,9 @@ with tempfile.TemporaryDirectory() as d:
         put(owner,200,[g(mid,mk)]);call('member',owner,id=mid,role='member',active=False);assert not call('access',owner)
         put(owner,409,[g(mid,mk)]);call('member',owner,id=mid,role='member',active=True)
         put(owner,200,[g(mid,mk),g(oid,ok)]);call('unshare',owner,id=sid);assert not call('access',owner)
-        last=g(mid,mk);put(owner,200,[last])
+        last=g(mid,mk);put(owner,200,[last]);renew(held[10],401);kept=device()['refresh']
         p.terminate();p.wait();p=start();assert call('me',login(newpw))['organization']=='Harbor'
-        assert call('shares',login(newpw))[0]['sealed']==last['sealed']
-        assert all(x.encode() not in f.read_bytes() for f in pathlib.Path(d).glob('*.sqlite*') for x in (pw,newpw,code,secret,invite))
-        print('PASS bootstrap, auth, roles, invitations, suspension, password, logout, sharing, restart, storage')
+        assert call('shares',login(newpw))[0]['sealed']==last['sealed'];assert call('me',renew(kept)['token'])['id']==mid
+        assert all(x.encode() not in f.read_bytes() for f in pathlib.Path(d).glob('*.sqlite*') for x in (pw,newpw,code,secret,invite,kept))
+        print('PASS bootstrap, auth, roles, invitations, suspension, password, logout, device sessions, sharing, restart, storage')
     finally:p.terminate();p.wait()

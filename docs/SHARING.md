@@ -29,7 +29,7 @@ Tahap 1 sengaja lebih kecil daripada rancangan tim di bawah. Tidak ada kunci tim
 - **Pencabutan.** Mencabut menghapus ciphertext di server dan dari daftar penerima saat perangkatnya tersambung lagi. Itu bukan jaminan salinan lama terhapus. Ganti password/authorized key di server tujuan.
 - **Tidak ada kerahasiaan ke depan.** Bila kunci privat perangkat bocor, ciphertext lama yang pernah direkam dapat dibuka.
 - **Server dapat menahan atau memutar ulang.** Server dapat menyembunyikan pembaruan atau menyajikan kembali versi lama yang pernah sah untuk penerima yang sama. Klien belum mendeteksi hal ini.
-- **Tidak tersimpan di perangkat penerima.** Server bersama hanya ada di memori selama masuk ke akun; tanpa jaringan atau setelah sesi berakhir, daftar itu kosong. Host key server tetap disematkan di vault personal.
+- **Tidak tersimpan di perangkat penerima.** Server bersama hanya ada di memori selama masuk ke akun; tanpa jaringan atau setelah sesi berakhir, daftar itu kosong. Yang tersimpan di vault hanyalah sesi perangkat, sehingga setelah vault dibuka daftar itu diambil ulang dari server. Host key server tetap disematkan di vault personal.
 - **Satu perangkat per akun.** Perangkat kedua belum didukung.
 - **Setiap anggota dapat menyebarkan credential.** Tidak ada persetujuan admin sebelum sebuah host dibagikan. Pemilik dan admin dapat melihat label serta penerimanya di panel web dan mencabutnya, tetapi tidak dapat mencegahnya lebih dulu.
 - **Menghapus host yang sedang dibagikan** juga menarik bagiannya. Bila server akun tidak terjangkau, pengguna boleh tetap menghapus; bagian itu lalu tetap ada sampai dicabut dari panel web.

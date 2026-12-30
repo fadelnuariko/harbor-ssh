@@ -43,8 +43,10 @@ dialog::backdrop {background:#080e17c9;backdrop-filter:blur(6px)}
 .dragging,.dragging * {cursor:grabbing!important;user-select:none;-webkit-user-select:none}
 .ghost {position:fixed;top:0;left:0;z-index:2;pointer-events:none;max-width:220px;padding:6px 10px;border-radius:7px;background:#223040;border:1px solid var(--accent);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;box-shadow:0 10px 26px #0008}
 .menu {position:fixed;z-index:1;overflow-y:auto;padding:4px;border-radius:9px;background:#172230;border:1px solid #334151;box-shadow:0 12px 30px #0008}
-.menu [role=option] {padding:7px 9px;border-radius:6px;font-size:13px;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.menu [role=option]:hover,.menu [aria-selected=true] {background:#223040}
+.menu [role=option],.menu [role=menuitem] {padding:7px 9px;border-radius:6px;font-size:13px;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.menu [role=option]:hover,.menu [aria-selected=true],.menu [role=menuitem]:hover {background:#223040}
+.menu [aria-disabled=true] {opacity:.45;pointer-events:none}
+#termMenu {min-width:190px;user-select:none;-webkit-user-select:none}
 .menu .none {color:#93a3b8}
 .menu .create {color:var(--accent)}
 .group small {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}

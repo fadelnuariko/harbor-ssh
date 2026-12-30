@@ -8,6 +8,9 @@ Base URL target: `https://terminal.fadelnuariko.web.id/api`. Lokal: `http://127.
 - `POST /setup` → `{token}`. Body `{code, organization, email, name, password}`. Kode dari `HARBOR_SETUP`, hanya untuk owner pertama.
 - `POST /join` → `{token}`. Body `{code, email, name, password}`. Hanya kode aktif yang cocok dengan email, sekali pakai. Peran awal `member`.
 - `POST /login` → `{token}`. Body `{email, password}`. Akun nonaktif ditolak.
+- `POST /session/open` → `{token, refresh}`. Body `{email, password}`. Seperti `/login`, ditambah sesi perangkat: `refresh` adalah token acak yang hanya ditampilkan sekali; server menyimpan SHA-256-nya saja. Dipakai aplikasi desktop.
+- `POST /session/renew` → `{token}`. Body `{refresh}`. Menukar sesi perangkat dengan JWT baru dan memperpanjang sesi 30 hari sejak pemakaian terakhir. `401` bila sesi sudah berakhir.
+- `POST /session/close` → `{"ok":true}`. Body `{refresh}`. Mengakhiri satu sesi perangkat itu saja.
 
 Contoh JSON login (data contoh, bukan akun bawaan):
 
@@ -19,13 +22,13 @@ Password baru minimal 12 karakter dan maksimal 512 byte. Email dinormalisasi ke 
 
 ## Dengan token
 
-Header `Authorization: Bearer <token>`. JWT HS256 berlaku 1 jam; role dan generasi token diperiksa ke database. Belum ada refresh token. Panel menyimpan token di memori: muat ulang berarti login kembali. Operasi perubahan tanpa hasil khusus mengembalikan `{"ok":true}`.
+Header `Authorization: Bearer <token>`. JWT HS256 berlaku 1 jam; role dan generasi token diperiksa ke database. Desktop memperbaruinya lewat sesi perangkat (`/session/renew`); panel web tidak memakai sesi perangkat dan menyimpan token di memori: muat ulang berarti login kembali. Sesi perangkat berakhir setelah 30 hari tidak dipakai, saat ditutup, atau saat password diganti, akun ditangguhkan atau perannya diubah. Paling banyak 10 sesi perangkat per akun; yang paling lama tidak dipakai digantikan. Operasi perubahan tanpa hasil khusus mengembalikan `{"ok":true}`.
 
 **Semua akun aktif**
 
 - `GET /me` → `{id, email, name, role, organization}`.
-- `POST /password` body `{password, new_password}`. `password` adalah sandi lama. Setelah sukses, login kembali di semua perangkat.
-- `POST /logout` body `{}`. Mengakhiri seluruh sesi web akun, bukan satu perangkat.
+- `POST /password` body `{password, new_password}`. `password` adalah sandi lama. Setelah sukses, login kembali di semua perangkat, termasuk desktop.
+- `POST /logout` body `{}`. Mengakhiri seluruh JWT akun yang sudah terbit (semua sesi web). Sesi perangkat desktop tetap berlaku dan mengambil JWT baru; untuk mengakhirinya juga, ganti password.
 
 **Owner dan admin**
 

@@ -26,6 +26,8 @@ struct App {
     sessions: Sessions,
     account: Account,
     shared: Shared,
+    // Kept for the life of the app: on X11 copied text is served by the process that copied it.
+    clipboard: Mutex<Option<arboard::Clipboard>>,
 }
 impl App {
     fn vault<T>(&self, f: impl FnOnce(&Vault) -> Result<T, String>) -> Result<T, String> {
@@ -201,28 +203,85 @@ async fn sign_in(
     password: String,
 ) -> Result<account::Profile, String> {
     let password = Zeroizing::new(password);
-    let slot = state.account.clone();
-    let shared = state.shared.clone();
+    let (store, slot, shared) = (
+        state.store.clone(),
+        state.account.clone(),
+        state.shared.clone(),
+    );
     tauri::async_runtime::spawn_blocking(move || {
         let session = account::sign_in(&server, &email, &password)?;
         let profile = session.profile.clone();
+        // Kept in the vault so the next unlock signs in again. Failing to save it only means signing in by hand.
+        if let Some(vault) = store.lock().unwrap().as_ref() {
+            let _ = vault.keep_account(session.saved());
+        }
         shared.lock().unwrap().clear();
-        *slot.lock().unwrap() = Some(session);
+        let previous = slot.lock().unwrap().replace(session);
+        if let Some(previous) = previous {
+            previous.close();
+        }
         Ok(profile)
     })
     .await
     .map_err(|_| "Account worker failed")?
 }
+const ENDED: &str = "Session ended. Sign in again.";
+// Signs in with the device session kept in the vault. None means nothing is saved.
+// An unreachable server is an error and keeps the saved session for a later attempt.
+#[tauri::command]
+async fn resume_account(state: State<'_, App>) -> Result<Option<account::Profile>, String> {
+    let (store, slot) = (state.store.clone(), state.account.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let saved = store
+            .lock()
+            .unwrap()
+            .as_ref()
+            .ok_or("Vault locked")?
+            .account()?;
+        let Some((server, refresh)) = saved else {
+            return Ok(None);
+        };
+        let kept = refresh.clone();
+        let Some(session) = account::resume(&server, refresh)? else {
+            forget(&store, &kept);
+            return Err(ENDED.into());
+        };
+        let mut current = slot.lock().unwrap();
+        // A sign-in made by hand in the meantime wins.
+        if current.is_none() {
+            *current = Some(session);
+        }
+        Ok(current.as_ref().map(|s| s.profile.clone()))
+    })
+    .await
+    .map_err(|_| "Account worker failed")?
+}
+// Drops the saved sign-in unless another one has replaced it since.
+fn forget(store: &Store, refresh: &str) {
+    if let Some(vault) = store.lock().unwrap().as_ref() {
+        if matches!(vault.account(), Ok(Some((_, saved))) if *saved == refresh) {
+            let _ = vault.keep_account(None);
+        }
+    }
+}
 // Asks the server whether the session is still accepted. A network failure keeps it.
 #[tauri::command]
 async fn account_status(state: State<'_, App>) -> Result<Option<account::Profile>, String> {
-    let slot = state.account.clone();
-    let shared = state.shared.clone();
+    let (store, slot, shared) = (
+        state.store.clone(),
+        state.account.clone(),
+        state.shared.clone(),
+    );
     tauri::async_runtime::spawn_blocking(move || {
         let Some(session) = slot.lock().unwrap().clone() else {
             return Ok(None);
         };
         let latest = session.refresh()?;
+        if latest.is_none() {
+            if let Some((_, refresh)) = session.saved() {
+                forget(&store, refresh);
+            }
+        }
         let mut current = slot.lock().unwrap();
         if current.as_ref().is_some_and(|s| s.same(&session)) {
             match latest {
@@ -238,11 +297,17 @@ async fn account_status(state: State<'_, App>) -> Result<Option<account::Profile
     .await
     .map_err(|_| "Account worker failed")?
 }
-// Forgets the token on this device only; the API's logout would end every session of the account.
+// Ends this device's session only; the API's logout would end every session of the account.
 #[tauri::command]
-fn sign_out(state: State<App>) {
-    *state.account.lock().unwrap() = None;
+fn sign_out(state: State<App>) -> Result<(), String> {
+    let session = state.account.lock().unwrap().take();
     state.shared.lock().unwrap().clear();
+    // Forgotten here even when the server cannot be told, so the next unlock does not sign in again.
+    let forgotten = state.vault(|v| v.keep_account(None));
+    if let Some(session) = session {
+        tauri::async_runtime::spawn_blocking(move || session.close());
+    }
+    forgotten
 }
 const SIGNED_OUT: &str = "Sign in to a team account first";
 #[derive(serde::Serialize)]
@@ -359,6 +424,28 @@ async fn stop_sharing(state: State<'_, App>, id: String) -> Result<(), String> {
     .await
     .map_err(|_| "Account worker failed")?
 }
+// The system clipboard, read and written here because a WebView asks for confirmation on every paste.
+fn clipboard<T>(
+    state: &App,
+    f: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>,
+) -> Result<T, String> {
+    let mut slot = state.clipboard.lock().unwrap();
+    if slot.is_none() {
+        *slot = Some(arboard::Clipboard::new().map_err(|_| "Clipboard unavailable")?);
+    }
+    f(slot.as_mut().unwrap()).map_err(|_| "Clipboard unavailable".into())
+}
+#[tauri::command]
+fn clipboard_read(state: State<App>) -> Result<String, String> {
+    clipboard(&state, |board| match board.get_text() {
+        Err(arboard::Error::ContentNotAvailable) => Ok(String::new()),
+        other => other,
+    })
+}
+#[tauri::command]
+fn clipboard_write(state: State<App>, text: String) -> Result<(), String> {
+    clipboard(&state, |board| board.set_text(text))
+}
 fn main() {
     tauri::Builder::default()
         .manage(App::default())
@@ -373,12 +460,15 @@ fn main() {
             resize,
             disconnect,
             sign_in,
+            resume_account,
             account_status,
             sign_out,
             sync_team,
             share_targets,
             share_host,
-            stop_sharing
+            stop_sharing,
+            clipboard_read,
+            clipboard_write
         ])
         .run(tauri::generate_context!())
         .expect("Cannot launch Harbor SSH");

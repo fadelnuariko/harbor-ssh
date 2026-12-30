@@ -19,6 +19,7 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 use sync_server::*;
+mod session;
 mod share;
 struct App {
     db: SqlitePool,
@@ -39,6 +40,9 @@ struct Claims {
 }
 impl App {
     fn issue(&self, sub: String, generation: i64) -> Out {
+        Ok(Json(json!({"token":self.token(sub, generation)?})))
+    }
+    fn token(&self, sub: String, generation: i64) -> Res<String> {
         let claims = Claims {
             sub,
             exp: now() + 3600,
@@ -46,13 +50,27 @@ impl App {
             iss: "harbor".into(),
             aud: "accounts".into(),
         };
-        let token = encode(
+        encode(
             &Header::new(Algorithm::HS256),
             &claims,
             &EncodingKey::from_secret(self.secret.as_bytes()),
         )
-        .map_err(|_| INTERNAL)?;
-        Ok(Json(json!({"token":token})))
+        .map_err(|_| INTERNAL)
+    }
+    // Checks an email and password, returning the account ID and its token generation.
+    async fn verify(&self, address: &str, pass: String) -> Res<(String, i64)> {
+        self.throttle()?;
+        let row = sqlx::query("SELECT id,phc,generation FROM accounts WHERE email=? AND active=1")
+            .bind(email(address)?)
+            .fetch_optional(&self.db)
+            .await?;
+        let phc = row
+            .as_ref()
+            .map(|r| r.get("phc"))
+            .unwrap_or_else(|| self.dummy.clone());
+        password(pass, Some(phc)).await?;
+        let row = row.ok_or(AUTH)?;
+        Ok((row.get("id"), row.get("generation")))
     }
     fn throttle(&self) -> Res<()> {
         let mut b = self.budget.lock().map_err(|_| INTERNAL)?;
@@ -186,18 +204,8 @@ struct Login {
     password: String,
 }
 async fn login(State(s): State<Shared>, Json(body): Json<Login>) -> Out {
-    s.throttle()?;
-    let row = sqlx::query("SELECT id,phc,generation FROM accounts WHERE email=? AND active=1")
-        .bind(email(&body.email)?)
-        .fetch_optional(&s.db)
-        .await?;
-    let phc = row
-        .as_ref()
-        .map(|r| r.get("phc"))
-        .unwrap_or_else(|| s.dummy.clone());
-    password(body.password, Some(phc)).await?;
-    let row = row.ok_or(AUTH)?;
-    s.issue(row.get("id"), row.get("generation"))
+    let (id, generation) = s.verify(&body.email, body.password).await?;
+    s.issue(id, generation)
 }
 async fn read(State(s): State<Shared>, Path(path): Path<String>, h: HeaderMap) -> Out {
     let mut tx = s.db.begin().await?;
@@ -254,7 +262,15 @@ async fn write(
     match path.as_str() {
         "logout" => {
             sqlx::query("UPDATE accounts SET generation=generation+1 WHERE id=?")
-                .bind(a.id)
+                .bind(&a.id)
+                .execute(&mut *tx)
+                .await?;
+            // Signing out ends every issued token. Device sessions move to the new generation, so a
+            // desktop stays signed in; a password change, suspension or role change still ends them.
+            sqlx::query("UPDATE sessions SET generation=? WHERE account=? AND generation=?")
+                .bind(a.generation + 1)
+                .bind(&a.id)
+                .bind(a.generation)
                 .execute(&mut *tx)
                 .await?;
         }
@@ -371,7 +387,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
  .route("/api/join",post(|State(s):State<Shared>,Json(input):Json<Signup>|register(s,input,false)))
  .route("/api/device",post(share::device)).route("/api/devices",get(share::devices))
  .route("/api/shares",get(share::shares)).route("/api/access",get(share::access))
- .route("/api/unshare",post(share::unshare))
+ .route("/api/unshare",post(share::unshare)).route("/api/session/{action}",post(session::session))
  .route("/api/share",post(share::share).layer(DefaultBodyLimit::max(share::BODY)))
  .route("/api/{action}",get(read).post(write)).layer(DefaultBodyLimit::max(8192))
  .layer(axum::middleware::map_response(|mut response:axum::response::Response|async move{

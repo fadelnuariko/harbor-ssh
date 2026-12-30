@@ -6,3 +6,5 @@ CREATE TABLE IF NOT EXISTS devices(account TEXT PRIMARY KEY REFERENCES accounts(
 CREATE TABLE IF NOT EXISTS shares(id TEXT PRIMARY KEY,label TEXT NOT NULL,sender TEXT NOT NULL REFERENCES accounts(id),sender_pub BLOB NOT NULL CHECK(length(sender_pub)=32),version INTEGER NOT NULL CHECK(version>0),updated INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS grants(share TEXT NOT NULL REFERENCES shares(id) ON DELETE CASCADE,account TEXT NOT NULL REFERENCES accounts(id),encapped BLOB NOT NULL CHECK(length(encapped)=32),sealed BLOB NOT NULL CHECK(length(sealed)>=16),PRIMARY KEY(share,account)) STRICT;
 CREATE INDEX IF NOT EXISTS grants_account ON grants(account);
+CREATE TABLE IF NOT EXISTS sessions(digest BLOB PRIMARY KEY CHECK(length(digest)=32),account TEXT NOT NULL REFERENCES accounts(id),generation INTEGER NOT NULL,created INTEGER NOT NULL,used INTEGER NOT NULL,expires INTEGER NOT NULL) STRICT;
+CREATE INDEX IF NOT EXISTS sessions_account ON sessions(account);

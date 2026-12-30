@@ -25,7 +25,11 @@ async function exercise() {
  await wait(()=>!vault.open,'unlock')
  if(stage.includes('-')) {
    const has=(selector:string)=>!!document.querySelector(selector)
-   $('#signin').click();field('server').value=url;field('email').value=email;field('accountPassword').value=secret;$('#login button.primary').click()
+   // The first sign-in of each account, and the one after signing out, need the password. Every later start only unlocks the vault.
+   if(['member-join','owner-share','member-empty'].includes(stage)) {
+     if(await invoke('resume_account')!==null||signedIn)throw Error('signed in without a saved session')
+     $('#signin').click();field('server').value=url;field('email').value=email;field('accountPassword').value=secret;$('#login button.primary').click()
+   } else if(portal.open||field('accountPassword').value)throw Error('asked for the account password')
    await wait(()=>!portal.open&&($('#teamNote').textContent?.startsWith('Your device key')??false),'sign in and register device')
    const box=()=>$<HTMLInputElement>('#people input')
    const offerTo=async(expected:boolean)=>{
@@ -133,6 +137,29 @@ async function exercise() {
  const sees=(str:string)=>{const buf=active!.term.buffer.active;return Array.from({length:buf.length},(_,i)=>buf.getLine(i)?.translateToString()).join('').includes(str)}
  await wait(()=>sees('READY'),'prompt')
  active!.term.input('probe\r',true);await wait(()=>sees('ANSWER ✓'),'terminal echo')
+ {
+   // Right-click menu: the output of a command is selected as one block and copied; paste comes from the system clipboard.
+   const t=active!,screen=t.pane.querySelector('.xterm-screen')!,area=screen.getBoundingClientRect(),cell=area.height/t.term.rows
+   const rightClick=(row:number)=>screen.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:area.left+30,clientY:area.top+cell*(row+.5)}))
+   const items=()=>[...document.querySelectorAll<HTMLElement>('#termMenu:not([hidden]) [role=menuitem]')]
+   const state=()=>items().map(i=>i.textContent+':'+i.ariaDisabled).join()
+   const held=async(text:string,label:string)=>{let now='';await wait(()=>{void invoke<string>('clipboard_read').then(v=>now=v);return now===text},label)}
+   const before=await invoke<string>('clipboard_read')
+   if(rightClick(0)||state()!=='Copy:true,Copy command block:true,Paste:false,Select all:false,Copy on select:false')throw Error('menu above the first command '+state())
+   window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));if(items().length)throw Error('menu not closed by Escape')
+   rightClick(1);if(state()!=='Copy:false,Copy command block:false,Paste:false,Select all:false,Copy on select:false'||t.term.getSelection()!=='ANSWER ✓')throw Error('block menu '+state()+' '+t.term.getSelection())
+   const menuBox=$('#termMenu').getBoundingClientRect();if(menuBox.left<0||menuBox.top<0||menuBox.right>innerWidth||menuBox.bottom>innerHeight)throw Error('menu position')
+   items()[1].click();if(items().length)throw Error('menu not closed after a choice')
+   await held('ANSWER ✓','block copied');await wait(()=>$('#status').textContent?.includes('Copied')??false,'copy confirmed')
+   await invoke('clipboard_write',{text:'probe\n'});t.term.clearSelection()
+   const count=()=>{const buf=t.term.buffer.active;return Array.from({length:buf.length},(_,i)=>buf.getLine(i)?.translateToString()).join('').split('ANSWER').length-1}
+   rightClick(0);items()[2].click();await wait(()=>count()===2,'pasted from the system clipboard')
+   rightClick(0);items()[4].click();t.term.selectLines(0,0);await held('READY','copy on select')
+   rightClick(0);if(!items()[4].textContent?.startsWith('✓'))throw Error('copy on select not marked');items()[4].click()
+   await invoke('clipboard_write',{text:'probe\n'});t.term.selectLines(1,1);await new Promise(r=>setTimeout(r,200))
+   if(await invoke<string>('clipboard_read')!=='probe\n')throw Error('copied although copy on select is off')
+   t.term.clearSelection();if(before)await invoke('clipboard_write',{text:before})
+ }
  active!.term.resize(70,20);await wait(()=>sees('SIZE:70x20'),'resize')
  open();await wait(()=>tabs.size===2&&connected(),'two tabs')
  await invoke('trace',{line:'two-tab sample'})

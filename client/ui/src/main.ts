@@ -1,11 +1,12 @@
 import { invoke, Channel } from '@tauri-apps/api/core'
-import { Terminal } from '@xterm/xterm'
+import { Terminal, type IMarker } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import './style.css'
 import '@xterm/xterm/css/xterm.css'
 import { fuzzy } from './fuzzy'
 import { existing, groups } from './groups'
 import { combo } from './combo'
+import { block } from './blocks'
 
 // sender is set only on servers shared by another account; those are read-only here.
 type Host = { id: string; label: string; host: string; port: number; username: string; kind: 'password' | 'key'; tags: string; sender?: string; fingerprint?: string }
@@ -206,6 +207,7 @@ $('#unlock').onsubmit = async event => {
     await refresh()
     vault.close()
     search.focus()
+    void resume()
   } catch (error) { $('#vault [role=alert]').textContent = String(error) }
   finally { submit.disabled = false }
 }
@@ -270,6 +272,7 @@ $('#login').onsubmit = async event => {
   const email = field('email').value.trim()
   try {
     account(await invoke<Profile>('sign_in', { server, email, password: field('accountPassword').value }))
+    waiting = false
     localStorage.setItem('server', server)
     localStorage.setItem('email', email)
     portal.close()
@@ -281,9 +284,29 @@ $('#login').onsubmit = async event => {
   }
 }
 $('#signout').onclick = async () => {
-  await invoke('sign_out')
+  waiting = false
+  try { await invoke('sign_out') } catch {}
   account(null)
 }
+// Unlocking the vault is enough to be signed in again: the device session is kept inside it.
+// An unreachable server keeps the saved session and is tried again later; the vault works either way.
+let waiting = false
+async function resume() {
+  if (signedIn || vault.open) return
+  try {
+    const profile = await invoke<Profile | null>('resume_account')
+    waiting = false
+    if (!profile || signedIn) return
+    account(profile)
+    void sync()
+  } catch (error) {
+    if (signedIn) return
+    waiting = !String(error).startsWith('Session ended')
+    account(null, waiting ? 'Team account offline. Retrying automatically.' : String(error))
+  }
+}
+addEventListener('online', () => { if (waiting) void resume() })
+setInterval(() => { if (waiting) void resume() }, 30000)
 // A failed check (offline, server down) keeps the session; only a server rejection ends it.
 setInterval(async () => {
   if (!signedIn) return
@@ -455,7 +478,7 @@ $('#save').onsubmit = event => {
 combo(field('category'), () => names())
 combo(field('sharedCategory'), () => names())
 
-type Tab = { node: HTMLElement; pane: HTMLElement; term: Terminal; fit: FitAddon; host: Host; session: string; state: 'Connecting' | 'Connected' | 'Closed'; note: string }
+type Tab = { node: HTMLElement; pane: HTMLElement; term: Terminal; fit: FitAddon; host: Host; session: string; state: 'Connecting' | 'Connected' | 'Closed'; note: string; marks: IMarker[] }
 const tabs = new Set<Tab>()
 let active: Tab | undefined
 function status(t: Tab) {
@@ -468,6 +491,7 @@ function status(t: Tab) {
 }
 function activate(next?: Tab) {
   active = next
+  closeMenu()
   $('#empty').hidden = !!next
   $('footer').hidden = !next
   for (const t of tabs) {
@@ -538,18 +562,87 @@ async function connect(t: Tab, trust = ''): Promise<void> {
     } else end(t, message)
   }
 }
+// The app's own clipboard access first: a WebView asks for confirmation on every paste.
 async function clipboard(t: Tab, copy: boolean) {
   try {
     if (copy) {
       if (!t.term.hasSelection()) return report(t, 'Select text to copy')
-      await navigator.clipboard.writeText(t.term.getSelection())
+      const text = t.term.getSelection()
+      try { await invoke('clipboard_write', { text }) } catch { await navigator.clipboard.writeText(text) }
     } else {
-      const text = await navigator.clipboard.readText()
+      let text: string
+      try { text = await invoke<string>('clipboard_read') } catch { text = await navigator.clipboard.readText() }
       if (active === t && t.state === 'Connected') t.term.paste(text)
     }
-    if (active === t) { t.term.focus(); report(t, '') }
+    if (active !== t) return
+    t.term.focus()
+    report(t, copy ? 'Copied' : '')
+    if (copy) setTimeout(() => { if (t.note === 'Copied') report(t, '') }, 1500)
   } catch { report(t, 'Clipboard unavailable. Use the system Copy or Paste shortcut.') }
 }
+// Remembers the line where a command was entered, so its output can be picked as one block.
+function mark(t: Tab) {
+  const buffer = t.term.buffer.active
+  if (t.state !== 'Connected' || buffer.type !== 'normal') return
+  let offset = 0
+  while (buffer.getLine(buffer.baseY + buffer.cursorY + offset)?.isWrapped) offset--
+  t.marks = t.marks.filter(m => m.line >= 0)
+  if (t.marks.at(-1)?.line === buffer.baseY + buffer.cursorY + offset) return
+  t.marks.push(t.term.registerMarker(offset))
+  if (t.marks.length > 500) t.marks.shift()!.dispose()
+}
+function blockAt(t: Tab, y: number) {
+  const buffer = t.term.buffer.active
+  if (buffer.type !== 'normal') return undefined
+  const screen = t.pane.querySelector('.xterm-screen')!.getBoundingClientRect()
+  const row = Math.floor((y - screen.top) / (screen.height / t.term.rows))
+  const line = buffer.viewportY + Math.min(Math.max(row, 0), t.term.rows - 1)
+  return block(t.marks.map(m => m.line), line, buffer.baseY + buffer.cursorY)
+}
+const termMenu = $('#termMenu')
+let copyOnSelect = localStorage.getItem('copyOnSelect') === '1'
+function closeMenu() { termMenu.hidden = true }
+// Right-click menu of a terminal. With nothing selected it first selects the command block under the pointer.
+function openMenu(t: Tab, event: MouseEvent) {
+  event.preventDefault()
+  const found = blockAt(t, event.clientY)
+  const pick = () => { if (found) t.term.selectLines(found.start, found.end) }
+  if (!t.term.hasSelection()) pick()
+  const item = (label: string, enabled: boolean, action: () => void) => {
+    const node = document.createElement('div')
+    node.setAttribute('role', 'menuitem')
+    node.ariaDisabled = String(!enabled)
+    node.textContent = label
+    node.onclick = () => {
+      if (!enabled) return
+      closeMenu()
+      action()
+      t.term.focus()
+    }
+    return node
+  }
+  termMenu.replaceChildren(
+    item('Copy', t.term.hasSelection(), () => void clipboard(t, true)),
+    item('Copy command block', !!found, () => { pick(); void clipboard(t, true) }),
+    item('Paste', t.state === 'Connected', () => void clipboard(t, false)),
+    item('Select all', true, () => t.term.selectAll()),
+    item(`${copyOnSelect ? '✓ ' : ''}Copy on select`, true, () => {
+      copyOnSelect = !copyOnSelect
+      localStorage.setItem('copyOnSelect', copyOnSelect ? '1' : '0')
+    })
+  )
+  termMenu.hidden = false
+  const box = termMenu.getBoundingClientRect()
+  termMenu.style.left = `${Math.max(4, Math.min(event.clientX, innerWidth - box.width - 4))}px`
+  termMenu.style.top = `${Math.max(4, Math.min(event.clientY, innerHeight - box.height - 4))}px`
+}
+// Keeps the focus and the selection in the terminal while the menu is used.
+termMenu.onmousedown = event => event.preventDefault()
+termMenu.oncontextmenu = event => event.preventDefault()
+addEventListener('pointerdown', event => { if (!termMenu.contains(event.target as Node)) closeMenu() }, true)
+addEventListener('keydown', event => { if (event.key === 'Escape') closeMenu() })
+addEventListener('resize', closeMenu)
+addEventListener('blur', closeMenu)
 $('#copy').onmousedown = e => e.preventDefault()
 $('#copy').onclick = () => active && clipboard(active, true)
 $('#paste').onclick = () => active && clipboard(active, false)
@@ -571,16 +664,21 @@ function openTab(host: Host) {
   const pane = document.createElement('div')
   node.className = 'tab'
   pane.className = 'pane'
-  const term = new Terminal({fontFamily: 'Menlo, Consolas, monospace', fontSize: 14, cursorBlink: true, theme: {background: '#0b1017', foreground: '#d9e3ee', cursor: '#62debf'}})
+  const term = new Terminal({fontFamily: 'Menlo, Consolas, monospace', fontSize: 14, cursorBlink: true, rightClickSelectsWord: false, theme: {background: '#0b1017', foreground: '#d9e3ee', cursor: '#62debf'}})
   const fit = new FitAddon()
-  const t: Tab = { node, pane, host, term, fit, session: crypto.randomUUID(), state: 'Connecting', note: '' }
+  const t: Tab = { node, pane, host, term, fit, session: crypto.randomUUID(), state: 'Connecting', note: '', marks: [] }
   tabs.add(t)
   node.append(button(host.label, address(host), () => activate(t)), button('×', 'Close session', () => close(t)))
   $('#tabs').append(node)
   $('#panes').append(pane)
   term.loadAddon(fit)
   term.open(pane)
-  term.onData(data => send(t, 'input', {data}))
+  term.onData(data => {
+    if (data.includes('\r')) mark(t)
+    send(t, 'input', {data})
+  })
+  term.onSelectionChange(() => { if (copyOnSelect && term.hasSelection()) void clipboard(t, true) })
+  pane.oncontextmenu = event => openMenu(t, event)
   term.onResize(size => { send(t, 'resize', size); status(t) })
   term.attachCustomKeyEventHandler(e => {
     if (!e.ctrlKey || !e.shiftKey || !['KeyC','KeyV'].includes(e.code)) return true

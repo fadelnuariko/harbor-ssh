@@ -22,10 +22,18 @@ struct State {
     // The user's own grouping, keyed by host ID. It also covers servers shared by others and is never sent anywhere.
     #[serde(default)]
     categories: BTreeMap<String, String>,
+    // The team account this device stays signed in to, so unlocking the vault is enough to use it again.
+    #[serde(default)]
+    account: Option<Account>,
 }
 #[derive(Default, Serialize, Deserialize, zeroize::ZeroizeOnDrop)]
 #[serde(transparent)]
 struct Secret(String);
+#[derive(Serialize, Deserialize)]
+struct Account {
+    server: String,
+    refresh: Secret,
+}
 #[derive(Serialize, Deserialize)]
 struct Pin {
     host: String,
@@ -300,6 +308,22 @@ impl Vault {
         })
     }
 
+    pub fn account(&self) -> Result<Option<(String, Zeroizing<String>)>, String> {
+        Ok(Self::load(&self.db, &self.key)?
+            .account
+            .map(|a| (a.server.clone(), Zeroizing::new(a.refresh.0.clone()))))
+    }
+    // None forgets the saved sign-in.
+    pub fn keep_account(&self, account: Option<(&str, &str)>) -> Result<(), String> {
+        self.update(|state| {
+            state.account = account.map(|(server, refresh)| Account {
+                server: server.into(),
+                refresh: Secret(refresh.into()),
+            });
+            Ok(())
+        })
+    }
+
     // The device's private sharing key. Created once; it never leaves the encrypted snapshot.
     pub fn identity(
         &self,
@@ -346,6 +370,31 @@ mod tests {
         assert_eq!(v.list().unwrap().len(), 1);
         let old: State = serde_json::from_str(r#"{"hosts":[],"pins":[]}"#).unwrap();
         assert!(old.identity.0.is_empty());
+    }
+    #[test]
+    fn saved_sign_in_is_encrypted_and_can_be_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.db");
+        let v = Vault::open(&path, "pw").unwrap();
+        assert!(v.account().unwrap().is_none());
+        v.keep_account(Some((
+            "https://accounts.example.org",
+            "device-session-token",
+        )))
+        .unwrap();
+        drop(v);
+        let bytes = std::fs::read(&path).unwrap();
+        for value in ["accounts.example.org", "device-session-token"] {
+            assert!(!bytes.windows(value.len()).any(|w| w == value.as_bytes()));
+        }
+        let v = Vault::open(&path, "pw").unwrap();
+        let (server, refresh) = v.account().unwrap().unwrap();
+        assert_eq!(server, "https://accounts.example.org");
+        assert_eq!(*refresh, "device-session-token");
+        v.keep_account(None).unwrap();
+        assert!(v.account().unwrap().is_none());
+        let old: State = serde_json::from_str(r#"{"hosts":[],"pins":[]}"#).unwrap();
+        assert!(old.account.is_none());
     }
     #[test]
     fn vault_password_unlock() {
