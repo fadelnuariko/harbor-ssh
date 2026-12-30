@@ -149,6 +149,12 @@ async function exercise() {
    window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));if(items().length)throw Error('menu not closed by Escape')
    rightClick(1);if(state()!=='Copy:false,Copy command block:false,Paste:false,Select all:false,Copy on select:false'||t.term.getSelection()!=='ANSWER ✓')throw Error('block menu '+state()+' '+t.term.getSelection())
    const menuBox=$('#termMenu').getBoundingClientRect();if(menuBox.left<0||menuBox.top<0||menuBox.right>innerWidth||menuBox.bottom>innerHeight)throw Error('menu position')
+   // The menu opens over the selected block and must be drawn above it. xterm lifts selected text above its highlight, and its rows ignore the pointer by default.
+   const rows=t.pane.querySelector<HTMLElement>('.xterm-rows')!;await wait(()=>!!rows.querySelector('.xterm-decoration-top'),'selection drawn')
+   const drawn=rows.querySelector('.xterm-decoration-top')!.getBoundingClientRect(),x=menuBox.left+12,y=menuBox.top+2
+   if(x<drawn.left||x>drawn.right||y<drawn.top||y>drawn.bottom)throw Error('menu does not open over the selection')
+   rows.style.pointerEvents='auto';const top=document.elementFromPoint(x,y);rows.style.pointerEvents=''
+   if(!$('#termMenu').contains(top))throw Error('menu under the selection '+top?.className)
    items()[1].click();if(items().length)throw Error('menu not closed after a choice')
    await held('ANSWER ✓','block copied');await wait(()=>$('#status').textContent?.includes('Copied')??false,'copy confirmed')
    await invoke('clipboard_write',{text:'probe\n'});t.term.clearSelection()

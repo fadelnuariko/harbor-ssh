@@ -61,4 +61,5 @@ dialog::backdrop {background:#080e17c9;backdrop-filter:blur(6px)}
 .tab::before {content:'';width:7px;height:7px;border-radius:50%;background:#e6ae52;margin-left:12px}
 .tab[data-state=Connected]::before {background:var(--accent)}
 .tab[data-state=Closed]::before {background:#8191a6}
-.pane {position:absolute;inset:10px}
+/* Keeps xterm's own layers (selected text, helpers) below menus and other overlays. */
+.pane {position:absolute;inset:10px;isolation:isolate}
